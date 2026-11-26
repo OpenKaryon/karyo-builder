@@ -35,6 +35,7 @@ for p in work.iterdir():
 CONSUME = r'''
 from pathlib import Path
 import hashlib,json,os,shutil,subprocess
+from email.parser import Parser
 root=Path('/output');spec=json.loads((root/'acceptance-inputs.json').read_text());home=Path('/tmp/qa-signing-key');home.mkdir(mode=0o700)
 def run(args):
  p=subprocess.run(args,capture_output=True,text=True);print(p.stdout+p.stderr,flush=True);p.check_returncode();return p.stdout
@@ -43,6 +44,7 @@ rows=run(['gpg','--homedir',str(home),'--batch','--with-colons','--fingerprint',
 signed=[]
 for version in ('first','second'):
  output=root/('signed-'+version);run(['python3','-m','karyo_builder','repository-sign','/snapshots/'+spec[version],'--output',str(output),'--gnupg-home',str(home),'--key',fingerprint]);paths=list(output.glob('karyo-signed-repository-*'));assert len(paths)==1;signed.append(paths[0]);manifest=json.loads((paths[0]/'manifest.json').read_text());assert manifest['signatures']=='verified'
+ assert (Parser().parsestr((paths[0]/'repository/dists/trixie/Release').read_text()).get('Valid-Until') is not None)==(spec['validity']=='rolling')
  assert hashlib.sha256((paths[0]/'unsigned-manifest.json').read_bytes()).hexdigest()==manifest['unsigned_manifest_sha256']
  assert manifest['signer_sha256']==hashlib.sha256(Path('/builder/karyo_builder/repository_sign.py').read_bytes()).hexdigest()
  assert not any('private-keys' in p.as_posix() for p in paths[0].rglob('*'))
@@ -59,7 +61,7 @@ data=Path('/var/lib/karyo-repository-qa/data');data.parent.mkdir();data.write_te
 select(signed[1]);run(['apt-get','-y','--no-install-recommends','-o','Dpkg::Options::=--force-confold','install','karyo-repository-fixture=1.1-1']);assert config.read_text()=='Own changed configuration\n';assert Path('/usr/share/karyo-repository-fixture/version').read_text()=='1.1-1\n'
 assert 'karyo-repository-source-fixture' in run(['apt-cache','showsrc','karyo-repository-source-fixture'])
 node=data.stat();assert (node.st_dev,node.st_ino,node.st_uid,node.st_gid,node.st_mode,hashlib.sha256(data.read_bytes()).hexdigest())==identity;assert not run(['dpkg','--audit']).strip();run(['apt-get','-y','purge','karyo-repository-fixture']);assert not config.exists();node=data.stat();assert (node.st_dev,node.st_ino,node.st_uid,node.st_gid,node.st_mode,hashlib.sha256(data.read_bytes()).hexdigest())==identity
-value={'signed_apt_install_upgrade_purge':True,'source_index_readable':True,'modified_conffile_preserved_on_upgrade':True,'user_data_identity_and_content_preserved':True,'private_signing_key_never_exported':True,'temporary_signing_fingerprint':fingerprint,'apt_signature_bypass_used':False,'network':'none','scope':'native Debian container; no graphical or installed-VM claim'};(root/'result.json').write_text(json.dumps(value,indent=2)+'\n');print(json.dumps(value))
+value={'repository_validity':spec['validity'],'signed_apt_install_upgrade_purge':True,'source_index_readable':True,'modified_conffile_preserved_on_upgrade':True,'user_data_identity_and_content_preserved':True,'private_signing_key_never_exported':True,'temporary_signing_fingerprint':fingerprint,'apt_signature_bypass_used':False,'network':'none','scope':'native Debian container; no graphical or installed-VM claim'};(root/'result.json').write_text(json.dumps(value,indent=2)+'\n');print(json.dumps(value))
 '''
 
 
@@ -67,6 +69,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--image',required=True)
     parser.add_argument('--output',required=True)
+    parser.add_argument('--media',action='store_true',help='Accept the explicit immutable installation-media validity policy')
     args=parser.parse_args()
     root=Path(args.output).resolve();root.mkdir(parents=True,exist_ok=False)
     image=json.loads(subprocess.check_output(['docker','image','inspect',args.image],text=True))[0]
@@ -80,6 +83,7 @@ def main():
     source_files=sorted(p for p in inputs.iterdir() if p.suffix!='.deb')
     env=dict(os.environ,PYTHONPATH=str(Path(__file__).resolve().parents[2]/'src'))
     recipe={'schema':1,'codename':'trixie','component':'main','architecture':'amd64','origin':'Karyo QA','label':'Karyo QA'}
+    if args.media:recipe['validity']={'kind':'installation-media'}
     for label,version in (('first','1.0-1'),('second','1.1-1')):
         selected=[inputs/('karyo-repository-fixture_'+version+'_all.deb'),*source_files]
         recipe['inputs']=[{'path':str(p),'sha256':hashlib.sha256(p.read_bytes()).hexdigest()} for p in selected]
@@ -90,7 +94,7 @@ def main():
         # Labels are controller metadata, not fields in the repository schema.
         if label=='first':first=recipe.pop('first')
         else:second=recipe.pop('second')
-    (consumer/'acceptance-inputs.json').write_text(json.dumps({'first':first,'second':second})+'\n')
+    (consumer/'acceptance-inputs.json').write_text(json.dumps({'first':first,'second':second,'validity':'installation-media' if args.media else 'rolling'})+'\n')
     name='karyo-repository-qa-'+uuid.uuid4().hex[:12]
     source=Path(__file__).resolve().parents[2]/'src'
     identity=subprocess.check_output(['docker','run','-d','--name',name,'--network=none','--cpus=1','--memory=512m','--pids-limit=128','--tmpfs','/tmp:rw,nosuid,nodev,size=128m','--mount',mount(source,'/builder'),'--mount',mount(snapshots,'/snapshots'),'--mount',mount(consumer,'/output',readonly=False),'--env','PYTHONPATH=/builder','--env','DEBIAN_FRONTEND=noninteractive',image_id,'sleep','infinity'],text=True).strip()

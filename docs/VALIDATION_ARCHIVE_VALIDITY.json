@@ -1,0 +1,23 @@
+{
+  "scope": "Native Debian container archive lifecycle only",
+  "cases": {
+    "rolling": {
+      "validity": "rolling",
+      "apt_install_upgrade_source_lookup_purge": "passed",
+      "conffile_and_unrelated_user_data": "preserved",
+      "network": "none",
+      "consumer_retired": true,
+      "sdk_image_id": "sha256:d00163455c7897050ba0849d7a2d4c6634147e89e2b69e3082c912c69b415ae5",
+      "signed_apt_log_sha256": "e45db0b4041c4b4d5254a83d8b5f565d19949a3ba8e3b4e10555ba8fb9973dd5"
+    },
+    "media": {
+      "validity": "installation-media",
+      "apt_install_upgrade_source_lookup_purge": "passed",
+      "conffile_and_unrelated_user_data": "preserved",
+      "network": "none",
+      "consumer_retired": true,
+      "sdk_image_id": "sha256:d00163455c7897050ba0849d7a2d4c6634147e89e2b69e3082c912c69b415ae5",
+      "signed_apt_log_sha256": "08200055f04d8c1f70ba72e00ffe85322add023fb3aab7122b24e0010a8861a0"
+    }
+  }
+}

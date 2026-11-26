@@ -215,6 +215,14 @@ def main():
         validation.add_argument("--test-regex", help="Run only matching CTest names and record the selected scope")
         validation.add_argument("--build-only", action="store_true",
                                 help="Build/package without CTest and record tests as not run")
+    image_build = subcommands.add_parser("image", help="Run live-build in a dedicated Debian 13 VM")
+    image_build.add_argument("recipe")
+    image_build.add_argument("--configuration", required=True, help="Local Git configuration checkout")
+    image_build.add_argument("--revision", default="HEAD")
+    image_build.add_argument("--repository", required=True, help="Signed Builder repository snapshot")
+    image_build.add_argument("--repository-manifest-sha256", required=True)
+    image_build.add_argument("--work-root", required=True, help="Separate native filesystem for retained live-build work")
+    image_build.add_argument("--output", required=True)
     repository = subcommands.add_parser("repository", help="Prepare an unsigned APT repository from exact local packages")
     repository.add_argument("recipe")
     repository.add_argument("--output", required=True)
@@ -245,6 +253,9 @@ def main():
     snapshot.add_argument("--lfs-objects", help="Local directory of SHA256-named verified LFS objects")
     args = parser.parse_args()
     try:
+        if args.stage == "image":
+            from .image import build_image
+            return build_image(args)
         if args.stage == "repository-sign":
             from .repository_sign import sign_repository
             return sign_repository(args)

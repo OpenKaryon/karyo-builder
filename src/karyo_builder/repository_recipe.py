@@ -14,7 +14,10 @@ def capture_recipe(path, destination):
     path = Path(path).resolve(strict=True)
     raw = path.read_bytes()
     recipe = json.loads(raw.decode("utf-8"), object_pairs_hook=unique)
-    fields(recipe, ("schema", "codename", "component", "architecture", "origin", "label", "inputs"), "repository recipe")
+    if not isinstance(recipe, dict):
+        raise ValueError("Repository recipe must be an object")
+    recipe.setdefault("validity", {"kind": "rolling", "days": 7})
+    fields(recipe, ("validity", "schema", "codename", "component", "architecture", "origin", "label", "inputs"), "repository recipe")
     if type(recipe["schema"]) is not int or recipe["schema"] != 1:
         raise ValueError("Only repository recipe schema 1 is supported")
     if recipe["codename"] != "trixie" or recipe["architecture"] != "amd64":
@@ -25,6 +28,15 @@ def capture_recipe(path, destination):
         text(recipe[key], "repository " + key)
     if not isinstance(recipe["inputs"], list) or not recipe["inputs"]:
         raise ValueError("Repository inputs must be a non-empty list")
+    validity = recipe["validity"]
+    if not isinstance(validity, dict) or validity.get("kind") not in ("rolling", "installation-media"):
+        raise ValueError("Repository validity must explicitly select rolling or installation-media")
+    if validity["kind"] == "rolling":
+        fields(validity, ("kind", "days"), "rolling repository validity")
+        if type(validity["days"]) is not int or not 1 <= validity["days"] <= 365:
+            raise ValueError("Rolling repository validity must be between 1 and 365 days")
+    else:
+        fields(validity, ("kind",), "installation-media repository validity")
     destination = Path(destination)
     destination.mkdir()
     captured = {}

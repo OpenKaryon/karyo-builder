@@ -38,6 +38,23 @@ class RepositoryInputsTest(unittest.TestCase):
         self.assertEqual(digest, hashlib.sha256((self.root / "input.json").read_bytes()).hexdigest())
         self.assertNotIn(str(self.root), json.dumps(result))
 
+    def test_default_repository_is_a_seven_day_rolling_snapshot(self):
+        self.input("fixture_1.0_all.deb", b"fixture")
+        result, _ = self.capture()
+        self.assertEqual(result["validity"], {"kind": "rolling", "days": 7})
+
+    def test_media_validity_is_an_explicit_distinct_policy(self):
+        self.input("fixture_1.0_all.deb", b"fixture")
+        self.recipe["validity"] = {"kind": "installation-media"}
+        result, _ = self.capture()
+        self.assertEqual(result["validity"], {"kind": "installation-media"})
+
+    def test_media_policy_does_not_silently_ignore_a_rolling_expiry(self):
+        self.input("fixture_1.0_all.deb", b"fixture")
+        self.recipe["validity"] = {"kind": "installation-media", "days": 7}
+        with self.assertRaisesRegex(ValueError, "exactly"):
+            self.capture()
+
     def source(self):
         data = b"source archive fixture"
         archive = self.input("fixture_1.0.tar.xz", data)

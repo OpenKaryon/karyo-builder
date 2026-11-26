@@ -89,9 +89,15 @@ signature identities and resulting files. The original unsigned snapshot stays
 unchanged. Signature creation does not imply an APT install or dependency
 closure pass; those are separately recorded acceptance results.
 
-Exported Release metadata currently has seven-day validity. Long-lived offline
-installation media require an explicit later image-stage validity policy; this
-command does not globally disable APT freshness checks.
+Release validity defaults to a rolling seven-day snapshot. A recipe may select
+`"validity": {"kind": "rolling", "days": 7}` explicitly (1–365 days), or select
+`"validity": {"kind": "installation-media"}` for an immutable archive bound to
+an installation image. The latter omits the optional Valid-Until field from
+that archive's signed Release; it changes no APT freshness setting and does not
+affect the Debian security/update sources. Repository signatures, complete input
+hashes and public-key validity still apply. An online rolling publication must
+use the rolling policy; a release image requires the explicit media policy.
+QA preview images may continue to use their bounded rolling snapshot.
 
 A consumer installs the selected public key in its keyring and references it
 with Signed-By. Publication/channel promotion and distro keyring packages are
@@ -105,6 +111,8 @@ Run with PYTHONPATH=src in a source checkout or an installed Builder:
 ```sh
 python -m unittest discover -s tests -p test_repository_recipe.py
 python tests/acceptance/check-repository.py --image karyo-builder-repository:trixie --output out/repository-acceptance
+# Same genuine APT lifecycle with explicit installation-media metadata:
+python tests/acceptance/check-repository.py --image karyo-builder-repository:trixie --media --output out/repository-media-acceptance
 ```
 
 The driver creates genuine native DEBs and a native source package, calls both
@@ -118,3 +126,5 @@ identity and logs for bounded investigation. No GUI/boot/installed-VM result is
 inferred from this container acceptance.
 
 Observed results: [native repository acceptance](VALIDATION_REPOSITORY_STAGE.md).
+
+The two explicit validity policies have separate [native acceptance](VALIDATION_ARCHIVE_VALIDITY.md).

@@ -23,7 +23,9 @@ explicit local GnuPG context. Signed APT install/upgrade/purge has ordinary
 Debian container acceptance. Publication is not implemented.
 
 The image YAML and full-build commands below remain design examples.
-Image construction and the complete distribution pipeline are subsequent work.
+An initial native [image stage](docs/IMAGE_STAGE.md) now invokes live-build in a
+dedicated Debian VM. Real ISO build/boot acceptance and the complete distribution
+pipeline are still pending.
 
 ```sh
 docker build -t karyo-builder:trixie environments/debian13

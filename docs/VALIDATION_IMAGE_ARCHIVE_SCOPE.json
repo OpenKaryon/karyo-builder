@@ -1,0 +1,9 @@
+{
+  "scope": "Native Debian 13 archive-removal reproduction; not a full image acceptance",
+  "first_image_attempt": "failed: embedded archive absent in temporary installer root",
+  "native_archive_cleanup_replay": "passed",
+  "signature_verification": "enabled",
+  "controller_observation_sha256": "b4484e4f112b0c4910d4008114f07c05e2ea634d9c047f15d3391a8ecd39ecd2",
+  "fresh_image_build": "pending",
+  "actual_boot": "pending"
+}

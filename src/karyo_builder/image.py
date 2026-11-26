@@ -1,0 +1,196 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Native live-build execution inside an explicitly provisioned disposable VM."""
+from datetime import datetime, timezone
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import uuid
+
+from . import __version__
+from .cli import command, sha256
+from .image_recipe import image_filename, parse_image_recipe
+from .repository import file_inventory
+
+
+def native_environment():
+    if sys.platform != 'linux' or os.geteuid() != 0:
+        raise ValueError('Image builds require root inside a dedicated Debian Linux VM')
+    release = dict(line.split('=', 1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
+    if release.get('ID', '').strip('"') != 'debian' or release.get('VERSION_ID', '').strip('"') != '13':
+        raise ValueError('The image build host must be Debian 13')
+    if command(['dpkg', '--print-architecture']) != 'amd64':
+        raise ValueError('The image build host must be amd64')
+    # live-build mounts and chroots need a separate guest kernel, not a privileged
+    # container on the workstation or its shared Docker kernel.
+    virtualization = command(['systemd-detect-virt', '--vm'])
+    if not virtualization or Path('/.dockerenv').exists():
+        raise ValueError('Run the image stage in a dedicated virtual machine')
+    for program in ('lb', 'debootstrap', 'xorriso', 'gpgv', 'chroot', 'mount'):
+        if shutil.which(program) is None:
+            raise ValueError('Missing native image tool: ' + program)
+    packages = command(['dpkg-query', '-W', '-f=${binary:Package}=${Version}\n'])
+    return {'virtualization': virtualization, 'distribution': release,
+            'packages': packages.splitlines(), 'kernel': command(['uname', '-r'])}
+
+
+def capture_repository(source, expected, destination):
+    source = Path(source).resolve(strict=True)
+    if sha256(source / 'manifest.json') != expected:
+        raise ValueError('Signed repository manifest SHA256 does not match the selected input')
+    raw = (source / 'manifest.json').read_bytes()
+    value = json.loads(raw)
+    if (value.get('kind'), value.get('status'), value.get('signatures')) != (
+            'signed-apt-repository', 'success', 'verified'):
+        raise ValueError('Image input must be a signed Builder repository snapshot')
+    if value['configuration']['codename'] != 'trixie' or value['configuration']['architecture'] != 'amd64':
+        raise ValueError('The signed archive must target trixie amd64')
+    inventory = sorted(value['files'], key=lambda row: row['file'])
+    if file_inventory(source / 'repository') != inventory:
+        raise ValueError('Repository payload changed after signing')
+    shutil.copytree(source / 'repository', destination)
+    if file_inventory(destination) != inventory:
+        raise ValueError('Repository changed during image capture')
+    key = destination / 'archive-keyring.gpg'
+    release = destination / 'dists/trixie/Release'
+    for arguments in ([str(release.with_name('InRelease'))],
+                      [str(release.with_name('Release.gpg')), str(release)]):
+        command(['gpgv', '--keyring', str(key), *arguments])
+    return value, raw
+
+
+def capture_configuration(source, reference, directory, destination):
+    source = Path(source).resolve(strict=True)
+    revision = command(['git', '-C', str(source), 'rev-parse', '--verify', '--end-of-options', reference + '^{commit}'])
+    archive = destination.parent / 'configuration.tar'
+    command(['git', '-C', str(source), 'archive', '--format=tar', '--output=' + str(archive),
+             revision, '--', directory])
+    destination.mkdir()
+    with tarfile.open(archive) as tar:
+        if any(not member.isfile() and not member.isdir() for member in tar.getmembers()):
+            raise ValueError('Initial image configuration supports regular files and directories only')
+        tar.extractall(destination, filter='data')
+    config = destination / directory
+    if not config.is_dir() or any(p.name not in ('includes.chroot', 'hooks') for p in config.iterdir()):
+        raise ValueError('Image configuration may provide includes.chroot and hooks only')
+    return config, {'revision': revision, 'archive_sha256': sha256(archive), 'directory': directory}
+
+
+def live_build_arguments(recipe):
+    """Keep native per-job build caches separate from shipped media metadata."""
+    return ['lb', 'config', '--mode', 'debian', '--distribution', 'trixie',
+        '--architectures', 'amd64', '--binary-image', 'iso-hybrid',
+        '--bootloaders', 'grub-pc grub-efi', '--debian-installer', 'none',
+        '--archive-areas', ' '.join(recipe['archive_areas']), '--apt-recommends', 'false',
+        '--apt-secure', 'true', '--firmware-chroot', 'false', '--firmware-binary', 'false',
+        '--linux-packages', 'linux-image', '--linux-flavours', 'amd64',
+        '--mirror-bootstrap', recipe['mirror'], '--mirror-chroot', recipe['mirror'],
+        '--mirror-binary', recipe['mirror'], '--mirror-chroot-security', recipe['security_mirror'],
+        '--mirror-binary-security', recipe['security_mirror'],
+        '--bootappend-live', recipe['boot_arguments'], '--iso-application', 'Karyo Linux',
+        '--iso-publisher', 'Karyo Linux', '--iso-volume', 'KARYO_LINUX', '--checksums', 'sha256',
+        '--cache', 'true', '--cache-indices', 'true', '--cache-packages', 'true',
+        '--apt-indices', 'false', '--apt-source-archives', 'false']
+
+
+def build_image(args):
+    environment = native_environment()
+    raw = Path(args.recipe).read_bytes()
+    recipe = parse_image_recipe(raw)
+    output, work_root = Path(args.output).resolve(), Path(args.work_root).resolve()
+    if output == work_root or output.is_relative_to(work_root) or work_root.is_relative_to(output):
+        raise ValueError('Image output and mounted build workspace must be separate')
+    source = Path(args.configuration).resolve(strict=True)
+    if any(character.isspace() for character in str(work_root)):
+        raise ValueError('Native live-build requires a workspace path without whitespace')
+    for path in (output, work_root):
+        if path.is_relative_to(source) or source.is_relative_to(path):
+            raise ValueError('Image outputs and mounted workspaces must be outside the configuration checkout')
+        path.mkdir(parents=True, exist_ok=True)
+    job = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
+    work = work_root / ('karyo-image-' + job)
+    result = output / ('.partial-image-' + job)
+    work.mkdir(); result.mkdir()
+    try:
+        captured = work / 'inputs'
+        captured.mkdir()
+        repository, repository_raw = capture_repository(args.repository, args.repository_manifest_sha256,
+                                                         captured / 'repository')
+        if recipe['edition'] != 'standard-preview' and repository['configuration'].get('validity') != {'kind': 'installation-media'}:
+            raise ValueError('Release images require an explicitly selected installation-media archive validity policy')
+        config, source_record = capture_configuration(source, args.revision,
+            recipe['configuration_directory'], captured / 'configuration')
+        (captured / 'image-recipe.json').write_bytes(raw)
+        (captured / 'repository-manifest.json').write_bytes(repository_raw)
+        build = work / 'live'
+        build.mkdir()
+        arguments = live_build_arguments(recipe)
+        with (result / 'build.log').open('wb') as log:
+            subprocess.run(arguments, cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+            shutil.copytree(config, build / 'config', dirs_exist_ok=True)
+            lists = build / 'config/package-lists'
+            lists.mkdir(exist_ok=True)
+            (lists / 'karyo.list.chroot').write_text('\n'.join(recipe['packages']) + '\n')
+            archives = build / 'config/archives'
+            archives.mkdir(exist_ok=True)
+            component = repository['configuration']['component']
+            # Native live-build bind-mounts file repositories before its APT
+            # phase and unmounts them afterwards. No unsigned packages.chroot.
+            archive = (captured / 'repository').as_posix()
+            (archives / 'karyo.list.chroot').write_text(
+                'deb [signed-by=/etc/apt/trusted.gpg.d/karyo.key.chroot.gpg] file://' +
+                archive + ' trixie ' + component + '\n')
+            shutil.copyfile(captured / 'repository/archive-keyring.gpg', archives / 'karyo.key.chroot')
+            # The runtime source is the exact archive carried by the image,
+            # never a build-machine path or an invented public update server.
+            # A .list.binary is also applied to live-build's temporary installer
+            # chroot, which does not carry includes.chroot. Keep this source in
+            # the installed payload view only.
+            include = build / 'config/includes.chroot'
+            runtime_sources = include / 'etc/apt/sources.list.d'
+            runtime_sources.mkdir(parents=True, exist_ok=True)
+            (runtime_sources / 'karyo-media.sources').write_text(
+                'Types: deb\nURIs: file:/opt/karyo/archive\nSuites: trixie\nComponents: ' +
+                component + '\nSigned-By: /usr/share/keyrings/karyo-archive.gpg\n')
+            (include / 'opt/karyo').mkdir(parents=True, exist_ok=True)
+            shutil.copytree(captured / 'repository', include / 'opt/karyo/archive')
+            (include / 'usr/share/keyrings').mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(captured / 'repository/archive-keyring.gpg', include / 'usr/share/keyrings/karyo-archive.gpg')
+            subprocess.run(['lb', 'build'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+        iso = build / 'live-image-amd64.hybrid.iso'
+        if not iso.is_file():
+            raise RuntimeError('live-build did not produce the expected amd64 hybrid image')
+        # xorriso sends its reports to stderr in some supported versions.
+        report = subprocess.run(['xorriso', '-indev', str(iso), '-report_el_torito', 'plain'],
+                                check=True, capture_output=True, text=True)
+        inspection = report.stdout + report.stderr
+        if 'BIOS' not in inspection or 'UEFI' not in inspection:
+            raise RuntimeError('Hybrid image is missing BIOS or UEFI El Torito entries')
+        artifact = result / image_filename(recipe)
+        shutil.copyfile(iso, artifact)
+        for path in sorted(build.glob('live-image-amd64*')):
+            if path.is_file() and path != iso:
+                shutil.copyfile(path, result / path.name)
+        (result / 'boot-catalog.txt').write_text(inspection)
+        (result / 'repository-manifest.json').write_bytes(repository_raw)
+        manifest = {'schema': 1, 'kind': 'live-image', 'status': 'built', 'builder_version': __version__,
+            'recipe': {'sha256': sha256(captured / 'image-recipe.json'), 'resolved': recipe},
+            'configuration': source_record, 'repository_manifest_sha256': args.repository_manifest_sha256,
+            'live_build_arguments': arguments, 'runner_sha256': sha256(Path(__file__)), 'build_log_sha256': sha256(result / 'build.log'),
+            'environment': environment,
+            'artifact': {'file': artifact.name, 'bytes': artifact.stat().st_size, 'sha256': sha256(artifact)},
+            'validation': {'boot_catalog': 'bios-and-uefi-present', 'actual_boot': 'not-run',
+                           'installation': 'not-run', 'secure_boot': 'not-run'}}
+        (result / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
+        inventory = file_inventory(result)
+        (result / 'SHA256SUMS').write_text('\n'.join(f"{p['sha256']}  {p['file']}" for p in inventory) + '\n')
+        result.rename(output / ('karyo-image-' + job))
+    except BaseException:
+        result.rename(output / ('.failed-image-' + job))
+        print('Image build failed; workspace and possible mounts retained for native review: ' + str(work), file=sys.stderr)
+        raise
+    print('Image built, not boot-accepted: ' + str(output / ('karyo-image-' + job)))
+    return 0

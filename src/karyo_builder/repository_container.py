@@ -53,7 +53,9 @@ def main():
     architectures = "amd64 source" if any(i["file"].endswith(".dsc") for i in spec["inputs"]) else "amd64"
     values = {"Origin": spec["origin"], "Label": spec["label"], "Suite": spec["codename"],
               "Codename": spec["codename"], "Architectures": architectures,
-              "Components": spec["component"], "Description": "Karyo package snapshot", "ValidFor": "7d"}
+              "Components": spec["component"], "Description": "Karyo package snapshot"}
+    if spec["validity"]["kind"] == "rolling":
+        values["ValidFor"] = str(spec["validity"]["days"]) + "d"
     (config / "distributions").write_text("".join(f"{key}: {value}\n" for key, value in values.items()))
 
     def repository(*args):
