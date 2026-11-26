@@ -1,0 +1,41 @@
+{
+  "de_revision": "4324c7d158e15449076ec55cdd9e17dece26a3e5",
+  "package_version": "0.1.3-3",
+  "change": "Unit ordering only; exact host/session API dependencies remain 0.1.3-2",
+  "native_unit_activation": "not-run",
+  "actual_offline_graphical_boot": "pending",
+  "bases": {
+    "debian": {
+      "sdk_image_id": "sha256:f5abf68140a71f3abffbdeac454e883bd9d71fa71bc10f42da648ae3f190dd20",
+      "artifact": {
+        "file": "karyo-profile-runtime_0.1.3-3_amd64.deb",
+        "sha256": "aa5c3458949a479af630a124edee1aef1f001a2a8385aeb7555e759e18d3dc1a",
+        "bytes": 46608
+      },
+      "validation": {
+        "ctest": "passed",
+        "ctest_scope": "all",
+        "ctest_regex": null,
+        "dpkg_deb": "passed"
+      },
+      "configured_unit_sha256": "5215a26eacc98253eb0e38382742b7458793bc7361e863b58fda35778d67c0a0",
+      "native_unit_verify": "passed"
+    },
+    "ubuntu": {
+      "sdk_image_id": "sha256:241fbca9fd2091251c6e54232817874551e75792f7ef459cc36e73ac2fdadbf3",
+      "artifact": {
+        "file": "karyo-profile-runtime_0.1.3-3_amd64.deb",
+        "sha256": "b4790dfbf18a192bb2e10b2d5450b167154a7d97d6683cd30034fbd070bc0688",
+        "bytes": 47314
+      },
+      "validation": {
+        "ctest": "passed",
+        "ctest_scope": "all",
+        "ctest_regex": null,
+        "dpkg_deb": "passed"
+      },
+      "configured_unit_sha256": "5215a26eacc98253eb0e38382742b7458793bc7361e863b58fda35778d67c0a0",
+      "native_unit_verify": "passed"
+    }
+  }
+}
