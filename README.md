@@ -4,7 +4,7 @@ Karyo Builder is the planned configuration-driven build tool for Karyo Linux
 and Karyo Workstation. It will build native packages, prepare a package
 repository and produce installation images from versioned configuration.
 
-**Status: first package stage implemented.** The CLI exports a Git revision,
+**Status: package, source and local repository stages implemented.** The CLI exports a Git revision,
 builds/tests native CMake components in isolated Debian 13 or Ubuntu 26.04
 containers and produces DEBs with logs, input hashes and a build manifest. Runtime ELF
 dependencies are calculated with Debian's dpkg-shlibdeps.
@@ -17,8 +17,13 @@ inputs before native packaging.
 See [the package-stage contract](docs/PACKAGE_STAGE.md) and
 [reviewed migration inventory](docs/MIGRATION.md).
 
+A separate [repository stage](docs/REPOSITORY_STAGE.md) prepares exact local
+binary/source inputs with native reprepro and signs snapshots through an
+explicit local GnuPG context. Signed APT install/upgrade/purge has ordinary
+Debian container acceptance. Publication is not implemented.
+
 The image YAML and full-build commands below remain design examples.
-APT repository preparation and ISO stages are subsequent work.
+Image construction and the complete distribution pipeline are subsequent work.
 
 ```sh
 docker build -t karyo-builder:trixie environments/debian13

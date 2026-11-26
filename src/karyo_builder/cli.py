@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Export a Git revision and build native Debian packages in Docker."""
+"""Build native packages, source snapshots and verified package repositories."""
 import argparse
 from datetime import datetime, timezone
 from dataclasses import dataclass
@@ -215,6 +215,16 @@ def main():
         validation.add_argument("--test-regex", help="Run only matching CTest names and record the selected scope")
         validation.add_argument("--build-only", action="store_true",
                                 help="Build/package without CTest and record tests as not run")
+    repository = subcommands.add_parser("repository", help="Prepare an unsigned APT repository from exact local packages")
+    repository.add_argument("recipe")
+    repository.add_argument("--output", required=True)
+    repository.add_argument("--image", required=True, help="Existing local Debian 13 image with reprepro")
+    sign = subcommands.add_parser("repository-sign", help="Sign a verified repository using a local GnuPG context")
+    sign.add_argument("snapshot")
+    sign.add_argument("--output", required=True)
+    sign.add_argument("--gnupg-home", required=True)
+    sign.add_argument("--key", required=True, help="Complete primary or signing-key fingerprint")
+    sign.add_argument("--gpg", default="gpg", help="Existing GnuPG executable; no key is copied to a build image")
     source_build = subcommands.add_parser("source-package",
         help="Rebuild checksummed Debian quilt source with ordered downstream patches")
     source_build.add_argument("recipe")
@@ -235,6 +245,12 @@ def main():
     snapshot.add_argument("--lfs-objects", help="Local directory of SHA256-named verified LFS objects")
     args = parser.parse_args()
     try:
+        if args.stage == "repository-sign":
+            from .repository_sign import sign_repository
+            return sign_repository(args)
+        if args.stage == "repository":
+            from .repository import build_repository
+            return build_repository(args)
         if args.stage == "source-snapshot":
             from .source_snapshot import source_snapshot
             return source_snapshot(args)

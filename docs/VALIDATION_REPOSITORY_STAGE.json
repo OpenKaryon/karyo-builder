@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "sdk_image_id": "sha256:d00163455c7897050ba0849d7a2d4c6634147e89e2b69e3082c912c69b415ae5",
+  "ordinary_input_cases": 5,
+  "acceptance_script_sha256": "59d43f1c4d5324f0c06a10f7b78d52dd56d8a33842b0e6d378efad1897194af6",
+  "signed_apt_log_sha256": "11c66b5b1511de97738d66236921805bec9b57e67792aa1c2053405e25154358",
+  "result_sha256": "68728d8dc75c84a0e602d9b98693174423488dbce377aca402ca9bf9cd1dcbe7",
+  "container_retired": true,
+  "scope": "Debian 13 native container; no image/GUI/installed-VM claim",
+  "snapshots": {
+    "signed-first": {
+      "signed_manifest_sha256": "7a4d05d574fe5be2175a542673ad4e38650d8f5b1b697fc0dea8fc48362ab3e9",
+      "unsigned_manifest_sha256": "bb52bd582fabf2891ac06dd32d45ed3651d9e41dc88ab8c20882dbb10d8801c8",
+      "signer_sha256": "0d0cabdfd9f645deb2c3416e09333d21356f00647cbdf9a0971f1c56783c892b"
+    },
+    "signed-second": {
+      "signed_manifest_sha256": "101a508826bb8cbca7106c8a567200e6c54d9f8f43363ffd87c2c18ead4f1748",
+      "unsigned_manifest_sha256": "edaa717d5f412e9b0f527f63aa73ad44e01d035e080639bbad48a07b963b41f1",
+      "signer_sha256": "0d0cabdfd9f645deb2c3416e09333d21356f00647cbdf9a0971f1c56783c892b"
+    }
+  }
+}
