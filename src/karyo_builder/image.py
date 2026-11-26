@@ -13,6 +13,8 @@ import uuid
 from . import __version__
 from .cli import command, sha256
 from .image_recipe import image_filename, parse_image_recipe
+from .image_inputs import resolved_inputs
+from .image_size import image_size_report
 from .repository import file_inventory
 
 
@@ -29,7 +31,7 @@ def native_environment():
     virtualization = command(['systemd-detect-virt', '--vm'])
     if not virtualization or Path('/.dockerenv').exists():
         raise ValueError('Run the image stage in a dedicated virtual machine')
-    for program in ('lb', 'debootstrap', 'xorriso', 'gpgv', 'chroot', 'mount'):
+    for program in ('lb', 'debootstrap', 'xorriso', 'gpgv', 'chroot', 'mount', 'unsquashfs', 'dpkg-deb'):
         if shutil.which(program) is None:
             raise ValueError('Missing native image tool: ' + program)
     packages = command(['dpkg-query', '-W', '-f=${binary:Package}=${Version}\n'])
@@ -74,8 +76,8 @@ def capture_configuration(source, reference, directory, destination):
             raise ValueError('Initial image configuration supports regular files and directories only')
         tar.extractall(destination, filter='data')
     config = destination / directory
-    if not config.is_dir() or any(p.name not in ('includes.chroot', 'hooks') for p in config.iterdir()):
-        raise ValueError('Image configuration may provide includes.chroot and hooks only')
+    if not config.is_dir() or any(p.name not in ('includes.chroot', 'hooks', 'bootloaders', 'rootfs') for p in config.iterdir()):
+        raise ValueError('Image configuration may provide includes.chroot, hooks, bootloaders and rootfs only')
     return config, {'revision': revision, 'archive_sha256': sha256(archive), 'directory': directory}
 
 
@@ -160,6 +162,9 @@ def build_image(args):
             (include / 'usr/share/keyrings').mkdir(parents=True, exist_ok=True)
             shutil.copyfile(captured / 'repository/archive-keyring.gpg', include / 'usr/share/keyrings/karyo-archive.gpg')
             subprocess.run(['lb', 'build'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+        input_record = resolved_inputs(build, captured / 'repository')
+        input_path = result / 'resolved_inputs.json'
+        input_path.write_text(json.dumps(input_record, indent=2) + '\n')
         iso = build / 'live-image-amd64.hybrid.iso'
         if not iso.is_file():
             raise RuntimeError('live-build did not produce the expected amd64 hybrid image')
@@ -174,11 +179,20 @@ def build_image(args):
         for path in sorted(build.glob('live-image-amd64*')):
             if path.is_file() and path != iso:
                 shutil.copyfile(path, result / path.name)
+        size_path = result / 'size_report.json'
+        size_record = image_size_report(build, artifact)
+        if size_record['installed_packages'] != len(input_record['installed']):
+            raise ValueError('Image size report package count differs from exact input inventory')
+        size_path.write_text(json.dumps(size_record, indent=2) + '\n')
         (result / 'boot-catalog.txt').write_text(inspection)
         (result / 'repository-manifest.json').write_bytes(repository_raw)
         manifest = {'schema': 1, 'kind': 'live-image', 'status': 'built', 'builder_version': __version__,
             'recipe': {'sha256': sha256(captured / 'image-recipe.json'), 'resolved': recipe},
             'configuration': source_record, 'repository_manifest_sha256': args.repository_manifest_sha256,
+            'resolved_inputs': {'file': input_path.name, 'sha256': sha256(input_path),
+                                'installed_packages': len(input_record['installed']),
+                                'additional_build_inputs': len(input_record['additional_build_inputs'])},
+            'size_report': {'file':size_path.name, 'sha256':sha256(size_path)},
             'live_build_arguments': arguments, 'runner_sha256': sha256(Path(__file__)), 'build_log_sha256': sha256(result / 'build.log'),
             'environment': environment,
             'artifact': {'file': artifact.name, 'bytes': artifact.stat().st_size, 'sha256': sha256(artifact)},

@@ -1,0 +1,16 @@
+{
+  "schema": 1,
+  "base": "Debian 13 amd64, native dedicated QEMU VM",
+  "generator_sha256": "e8cbbdd04d9c24bae0cbcd24f33dbb3669727b4d778d8873658f9a2154c052b3",
+  "installed_packages": 676,
+  "additional_build_inputs": 56,
+  "apt_metadata_objects": 12,
+  "native_report_sha256": "91353735dbdf4fb356a1e658fda16d698581d632a9f582ed808e76a7dc5f4e98",
+  "tools": [
+    "dpkg=1.22.22",
+    "live-build=1:20250505+deb13u1",
+    "squashfs-tools=1:4.6.1-1"
+  ],
+  "result": "all shipped package identities matched exact retained DEB bytes",
+  "scope": "Read-only audit of an already completed native live-build job; integrated image runner not rerun yet"
+}

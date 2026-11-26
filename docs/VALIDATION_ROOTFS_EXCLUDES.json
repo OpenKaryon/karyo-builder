@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "result": "passed",
+  "scope": "Native mksquashfs source-root exclude semantics; no complete image claim",
+  "excluded": [
+    "var/cache/apt/pkgcache.bin",
+    "var/cache/apt/srcpkgcache.bin"
+  ],
+  "source_files_unchanged": true,
+  "offline_archive_preserved": true,
+  "squashfs_sha256": "445d48292daf8703f90974256380488f222976d6ef2bba4617b2d4515f2f62d6",
+  "controller_unit_suite": {
+    "total": 86,
+    "passed": 84,
+    "native_only_skips_on_windows": 2
+  },
+  "complete_image_hygiene": "pending next image build"
+}

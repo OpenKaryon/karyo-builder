@@ -42,6 +42,14 @@ boot-accepted. Actual BIOS/UEFI boots, installer, Secure Boot and upgrade are
 separate observations. Network mirrors remain mutable; actual selected package
 versions are recorded and this stage makes no bit-reproducibility claim.
 
+After native live-build completes, resolved_inputs.json binds every package in
+the shipped SquashFS database to its exact retained DEB hash, size and native
+cache or selected-archive reference. Missing evidence or conflicting bytes for
+one package/version/architecture fail the job. Additional build-only binaries
+and cached APT metadata hashes are recorded separately. Metadata filenames that
+encode operator paths are omitted. The image manifest binds the report hash;
+the per-job workspace retains the original inputs for inspection.
+
 Native package/index caches are enabled within each fresh job workspace, so
 live-build can reuse its own inputs across chroot, installer and binary phases.
 They are not a cross-job cache, and Builder makes no cache-validity claim for
@@ -60,3 +68,37 @@ Debian 13 live-build configuration accepts per-job index/package caches with
 APT security enabled and shipped APT/source lists disabled; generated config
 values were inspected. A complete image with that refined policy and real live
 boots remain separate pending observations at this checkpoint.
+
+Captured configuration may also provide live-build's ordinary bootloaders
+template directory. It is copied after lb config with the same committed
+revision/archive binding as includes.chroot and hooks. This permits native
+GRUB presentation without replacing live-build's kernel/initrd generator or
+introducing a distribution-specific bootloader stage. The initial supported
+hybrid remains grub-pc plus grub-efi; callers own their trusted templates and
+must validate genuine image generation and both firmware boots.
+
+Completed images also carry size_report.json, bound by the manifest and output
+checksums. It measures ISO/SquashFS bytes, enumerates generated live boot assets,
+lists the largest regular paths and ranks installed packages by native declared
+Installed-Size. Firmware, kernel modules, documentation and the carried offline
+archive have separate logical path totals. Package count must agree with the
+exact binary input inventory. No extraction or mutation of the rootfs is needed.
+
+Regular pathname bytes can count a hard-linked object more than once and omit
+directory metadata, sparse allocation and filesystem overhead. Package metadata
+does not measure compressed contribution. These fields are deliberately labeled;
+neither their sum nor ISO size is presented as installed filesystem allocation.
+
+VALIDATION_IMAGE_SIZE.json records the native generator against the retained
+775-package installer preview. Its exact ISO identity and package count matched;
+the report measured 658657280 ISO bytes, 585822208 SquashFS bytes and
+1527663551 logical regular-path bytes. The focused image contract/listing/package
+tests passed. The next genuine image with this Builder revision must still
+exercise automatic result publication; the earlier ISO is unchanged.
+
+Captured configuration may also supply the native rootfs directory, including
+rootfs/excludes. live-build applies that file during mksquashfs after its final
+APT archive operations. This can omit binary APT caches from the shipped root
+without disabling or deleting retained per-job caches and without excluding the
+explicit signed offline archive. Callers own their literal exclusion list and
+must verify actual complete-image contents independently.

@@ -1,0 +1,474 @@
+{
+  "schema": 1,
+  "generator_sha256": "93b163de475c6474be1534a3c673d9528327c487398eedb86021f39f5bddbd07",
+  "scope": "Measured compressed artifacts, native package estimates and regular pathname sizes; not installed disk allocation",
+  "limitations": [
+    "Regular pathname totals may count hard-linked content more than once",
+    "Directory metadata, sparse allocation and filesystem overhead are not regular pathname bytes",
+    "Installed-Size is package metadata, not a sum of measured files or compressed contributions"
+  ],
+  "iso": {
+    "bytes": 658657280,
+    "sha256": "2e3b6507e939b0fd1cc8fad6783cc52b8da9e1e3d398d98fc4251e3ed944d17f"
+  },
+  "rootfs": {
+    "compressed_bytes": 585822208,
+    "sha256": "dadd4a58300369cbf475501f809a692f3abd54c8b5fe06c82abbbfa3eca5000e",
+    "regular_path_bytes": 1527663551,
+    "regular_paths": 33131
+  },
+  "boot_assets": [
+    {
+      "file": "live/filesystem.packages",
+      "bytes": 22869,
+      "sha256": "d02fb20e6f84477b79cc325c620572ccff10b6b85a04568bcde3bde21600f7ff"
+    },
+    {
+      "file": "live/initrd.img-6.12.118+deb13-amd64",
+      "bytes": 42568180,
+      "sha256": "0fb081c3cc3c60e7ac9880f560ab2e2a05ba28864ab0fb652e5e7a6f057b80f5"
+    },
+    {
+      "file": "live/vmlinuz-6.12.118+deb13-amd64",
+      "bytes": 12179392,
+      "sha256": "f080f76ab2012d27d408635dab803f4cda43f706639c8f98515702762df60b2d"
+    }
+  ],
+  "category_regular_path_bytes": {
+    "firmware": 14899,
+    "kernel_modules": 100022941,
+    "documentation": 53739890,
+    "offline_archive": 6644779
+  },
+  "largest_regular_paths": [
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libLLVM.so.19.1",
+      "bytes": 129673080
+    },
+    {
+      "file": "boot/initrd.img-6.12.118+deb13-amd64",
+      "bytes": 42568180
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libgallium-25.0.7-2+deb13u1.so",
+      "bytes": 42565904
+    },
+    {
+      "file": "usr/libexec/gcc/x86_64-linux-gnu/14/cc1",
+      "bytes": 34148896
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libicudata.so.76.1",
+      "bytes": 31864368
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libgdal.so.36.3.10.3",
+      "bytes": 29738800
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libz3.so.4",
+      "bytes": 27751664
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libKF6BreezeIcons.so.6.13.0",
+      "bytes": 19158976
+    },
+    {
+      "file": "usr/lib/udev/hwdb.bin",
+      "bytes": 13607125
+    },
+    {
+      "file": "boot/vmlinuz-6.12.118+deb13-amd64",
+      "bytes": 12179392
+    },
+    {
+      "file": "usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+      "bytes": 11260748
+    },
+    {
+      "file": "usr/share/proj/proj.db",
+      "bytes": 9359360
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt6Gui.so.6.8.2",
+      "bytes": 8523512
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libgtk-3.so.0.2417.32",
+      "bytes": 8358040
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt6Widgets.so.6.8.2",
+      "bytes": 8195680
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libspatialite.so.8.1.0",
+      "bytes": 8061216
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libSvtAv1Enc.so.2.3.0",
+      "bytes": 7984736
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt6Quick.so.6.8.2",
+      "bytes": 7890176
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/lapack/liblapack.so.3.12.1",
+      "bytes": 7604088
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libpython3.13.so.1.0",
+      "bytes": 7512760
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt5Gui.so.5.15.15",
+      "bytes": 7383232
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt5Widgets.so.5.15.15",
+      "bytes": 7090152
+    },
+    {
+      "file": "usr/bin/python3.13",
+      "bytes": 6832784
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libcrypto.so.3",
+      "bytes": 6525504
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/librsvg-2.so.2.60.0",
+      "bytes": 6216160
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt6Qml.so.6.8.2",
+      "bytes": 6158552
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt6Core.so.6.8.2",
+      "bytes": 6113232
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libQt5Core.so.5.15.15",
+      "bytes": 5831080
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libaom.so.3.12.1",
+      "bytes": 5663608
+    },
+    {
+      "file": "usr/lib/x86_64-linux-gnu/libopencv_imgproc.so.4.10.0",
+      "bytes": 5450368
+    }
+  ],
+  "installed_package_size_kib": 1434621,
+  "installed_packages": 775,
+  "packages_without_installed_size": [
+    {
+      "package": "karyo-archive",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-files",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-fonts",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-linux-installer",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-linux-session-policy",
+      "version": "0.1.0-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-lock",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-accounts",
+      "version": "0.1.3-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-clipboard",
+      "version": "0.1.3-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-host",
+      "version": "0.1.3-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-lightdm",
+      "version": "0.1.3-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-login",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-networkd",
+      "version": "0.1.3-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-runtime",
+      "version": "0.1.3-3",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-profile-session",
+      "version": "0.1.3-2",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-session",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-session-entry",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-settings",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-shell",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-software",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-style",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    },
+    {
+      "package": "karyo-terminal",
+      "version": "0.1.0-1",
+      "architecture": "amd64"
+    }
+  ],
+  "largest_packages": [
+    {
+      "package": "libllvm19",
+      "version": "1:19.1.7-3+b1",
+      "architecture": "amd64",
+      "installed_size_kib": 126696
+    },
+    {
+      "package": "linux-image-6.12.118+deb13-amd64",
+      "version": "6.12.118-1",
+      "architecture": "amd64",
+      "installed_size_kib": 108957
+    },
+    {
+      "package": "fonts-noto-core",
+      "version": "20201225-2",
+      "architecture": "all",
+      "installed_size_kib": 42551
+    },
+    {
+      "package": "mesa-libgallium",
+      "version": "25.0.7-2+deb13u1",
+      "architecture": "amd64",
+      "installed_size_kib": 41615
+    },
+    {
+      "package": "libicu76",
+      "version": "76.1-4",
+      "architecture": "amd64",
+      "installed_size_kib": 37371
+    },
+    {
+      "package": "cpp-14-x86-64-linux-gnu",
+      "version": "14.2.0-19",
+      "architecture": "amd64",
+      "installed_size_kib": 34503
+    },
+    {
+      "package": "libgtk-3-common",
+      "version": "3.24.49-3",
+      "architecture": "all",
+      "installed_size_kib": 30916
+    },
+    {
+      "package": "libgdal36",
+      "version": "3.10.3+dfsg-1",
+      "architecture": "amd64",
+      "installed_size_kib": 29747
+    },
+    {
+      "package": "libz3-4",
+      "version": "4.13.3-1",
+      "architecture": "amd64",
+      "installed_size_kib": 27142
+    },
+    {
+      "package": "proj-data",
+      "version": "9.6.0-1",
+      "architecture": "all",
+      "installed_size_kib": 23794
+    },
+    {
+      "package": "iso-codes",
+      "version": "4.18.0-1",
+      "architecture": "all",
+      "installed_size_kib": 23094
+    },
+    {
+      "package": "libkf6breezeicons6",
+      "version": "6.13.0-3",
+      "architecture": "amd64",
+      "installed_size_kib": 18754
+    },
+    {
+      "package": "coreutils",
+      "version": "9.7-3",
+      "architecture": "amd64",
+      "installed_size_kib": 18457
+    },
+    {
+      "package": "grub-common",
+      "version": "2.12-9+deb13u4",
+      "architecture": "amd64",
+      "installed_size_kib": 17640
+    },
+    {
+      "package": "libkf6i18n-data",
+      "version": "6.13.0-1",
+      "architecture": "all",
+      "installed_size_kib": 16154
+    },
+    {
+      "package": "locales",
+      "version": "2.41-12+deb13u5",
+      "architecture": "all",
+      "installed_size_kib": 15776
+    },
+    {
+      "package": "kio6",
+      "version": "6.13.0-6",
+      "architecture": "amd64",
+      "installed_size_kib": 14500
+    },
+    {
+      "package": "adwaita-icon-theme",
+      "version": "48.1-1",
+      "architecture": "all",
+      "installed_size_kib": 13448
+    },
+    {
+      "package": "libc6",
+      "version": "2.41-12+deb13u5",
+      "architecture": "amd64",
+      "installed_size_kib": 13223
+    },
+    {
+      "package": "libgdcm3.0t64",
+      "version": "3.0.24-5+b3",
+      "architecture": "amd64",
+      "installed_size_kib": 13043
+    },
+    {
+      "package": "libqt5gui5t64",
+      "version": "5.15.15+dfsg-6+deb13u1",
+      "architecture": "amd64",
+      "installed_size_kib": 12965
+    },
+    {
+      "package": "libqt6gui6",
+      "version": "6.8.2+dfsg-9+deb13u2",
+      "architecture": "amd64",
+      "installed_size_kib": 11307
+    },
+    {
+      "package": "calamares",
+      "version": "3.3.14-1",
+      "architecture": "amd64",
+      "installed_size_kib": 11072
+    },
+    {
+      "package": "fonts-noto-color-emoji",
+      "version": "2.051-0+deb13u1",
+      "architecture": "all",
+      "installed_size_kib": 11013
+    },
+    {
+      "package": "udev",
+      "version": "257.13-1~deb13u1",
+      "architecture": "amd64",
+      "installed_size_kib": 10236
+    },
+    {
+      "package": "python3-pip",
+      "version": "25.1.1+dfsg-1",
+      "architecture": "all",
+      "installed_size_kib": 10166
+    },
+    {
+      "package": "libgtk-3-0t64",
+      "version": "3.24.49-3",
+      "architecture": "amd64",
+      "installed_size_kib": 10029
+    },
+    {
+      "package": "systemd",
+      "version": "257.13-1~deb13u1",
+      "architecture": "amd64",
+      "installed_size_kib": 9944
+    },
+    {
+      "package": "grub-efi-amd64-unsigned",
+      "version": "2.12-9+deb13u4",
+      "architecture": "amd64",
+      "installed_size_kib": 9495
+    },
+    {
+      "package": "libpython3.13-stdlib",
+      "version": "3.13.5-2+deb13u5",
+      "architecture": "amd64",
+      "installed_size_kib": 8898
+    }
+  ],
+  "full_report_sha256": "e4c383988e8f337c4bab42e6eb7a0fcaf4b0f350742a8adce8c16a5064a8e856",
+  "acceptance": "Native generator on retained genuine installer ISO; next complete image must exercise automatic report publication",
+  "automatic_publication": {
+    "source_revision": "f023b42d76a5e3bb4c92c5ef10f960cb70992128",
+    "status": "built",
+    "artifact": {
+      "file": "karyo-linux-standard-preview-0.1.0-desktop-amd64.iso",
+      "bytes": 1434411008,
+      "sha256": "0a7418f8ec8b13448993c712772c6b10d11bc02513defa863a463c98618da80f"
+    },
+    "installed_packages": 941,
+    "size_report_sha256": "aa6a8f47b1fd9cd8e210171dc6a45697cf262a3f6d7c0554925682b174f439cf",
+    "bound_in_output_checksums": true,
+    "rootfs": {
+      "sha256": "4cc7068e1d0e31eff864e89777fb5cfa1d68e4ce17694cbb86f4e8d887ee9763"
+    },
+    "scope": "Completed native image result publication only; boot/install/hygiene acceptance belongs to the distro"
+  }
+}
