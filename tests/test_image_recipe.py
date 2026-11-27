@@ -22,6 +22,20 @@ class ImageContractTest(unittest.TestCase):
             self.recipe['edition'] = edition
             self.assertEqual(image_filename(self.parse()), name)
 
+    def test_foreign_packages_require_an_explicit_secondary_architecture(self):
+        self.recipe['packages'].append('libwine:i386=10.0~repack-6+karyo4')
+        with self.assertRaisesRegex(ValueError, 'explicitly enabled'):
+            self.parse()
+        self.recipe['foreign_architectures'] = ['i386']
+        self.assertEqual(self.parse()['foreign_architectures'], ['i386'])
+
+    def test_foreign_architectures_do_not_change_the_native_boot_target(self):
+        for value in ('i386', ['amd64'], ['i386', 'i386'], ['arm64']):
+            with self.subTest(value=value):
+                self.recipe['foreign_architectures'] = value
+                with self.assertRaisesRegex(ValueError, 'foreign_architectures'):
+                    self.parse()
+
     def test_mirror_with_credentials_is_not_an_image_input(self):
         self.recipe['mirror'] = 'https://user:password@example.test/debian/'
         with self.assertRaisesRegex(ValueError, 'credentials'):

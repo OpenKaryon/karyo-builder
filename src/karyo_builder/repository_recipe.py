@@ -6,6 +6,7 @@ from pathlib import Path
 import re
 
 from .recipe import fields, text
+from .architectures import foreign_architectures
 from .source_recipe import source_headers
 from .vendor_recipe import capture_file, unique
 
@@ -17,7 +18,11 @@ def capture_recipe(path, destination):
     if not isinstance(recipe, dict):
         raise ValueError("Repository recipe must be an object")
     recipe.setdefault("validity", {"kind": "rolling", "days": 7})
-    fields(recipe, ("validity", "schema", "codename", "component", "architecture", "origin", "label", "inputs"), "repository recipe")
+    expected = ["validity", "schema", "codename", "component", "architecture", "origin", "label", "inputs"]
+    if "foreign_architectures" in recipe:
+        expected.append("foreign_architectures")
+    fields(recipe, expected, "repository recipe")
+    foreign_architectures(recipe)
     if type(recipe["schema"]) is not int or recipe["schema"] != 1:
         raise ValueError("Only repository recipe schema 1 is supported")
     if recipe["codename"] != "trixie" or recipe["architecture"] != "amd64":

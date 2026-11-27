@@ -28,9 +28,11 @@ Use actual recorded hashes; this illustrative recipe needs real artifacts:
 
 The placeholder deliberately fails validation. Inputs need distinct canonical
 basenames, unchanged regular files and matching hashes. Binaries are parsed by
-native dpkg-deb and must target amd64 or all. A snapshot selects one binary
-version/architecture per package name; duplicate versions must be resolved
-explicitly before invoking the stage.
+native dpkg-deb and target amd64 or all by default. Optional
+`"foreign_architectures": ["i386"]` adds a separate native i386 index while
+keeping the primary target amd64. Each package/architecture occurs once;
+coexisting architectures of one package must select the same version. This
+does not replace APT/dpkg dependency, Multi-Arch or shared-file checks.
 
 A DSC must include its complete explicitly supplied archive closure. DSC names,
 sizes and SHA256 fields must match the captured archives. The existing source

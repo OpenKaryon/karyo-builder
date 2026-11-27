@@ -1,0 +1,41 @@
+{
+  "schema": 1,
+  "scope": "Explicit amd64/i386 repository and ordinary signed APT lifecycle; not whole-image or engine qualification",
+  "native_acceptance": {
+    "scope": "Native signed repository and APT coinstallation only; whole-image and engine runtime remain separate",
+    "network": "none",
+    "architectures": [
+      "amd64",
+      "i386"
+    ],
+    "same_name_same_version_indexes": true,
+    "signed_apt_coinstall_upgrade": true,
+    "shared_file_retained_after_one_architecture_removed": true,
+    "clean_dpkg": true,
+    "own_data_identity_preserved": true,
+    "host_architecture_changed": false,
+    "private_signing_key_exported": false,
+    "sdk_image_id": "sha256:d00163455c7897050ba0849d7a2d4c6634147e89e2b69e3082c912c69b415ae5",
+    "memory_limit_mib": 512,
+    "consumer_retired": true
+  },
+  "evidence_hashes": {
+    "prepare.log": "5fd521bdd51371f1c01a404aa52da61869f3f5a1c43b78bf204831bf445b142d",
+    "first.log": "e72a3ecaac39f199076e4d97a8dcee619ab34e939ed2a7b19f8d73e11cc865e8",
+    "second.log": "aff38a4d664f6a822e01fbc3db792f9890fa121c1b77e5ed85f99bb945c24bb4",
+    "consumer.log": "b813cfa9adb000275e0b2d5ff2246c69f8e4eea7456b5c924086689c84b37058"
+  },
+  "acceptance_program_sha256": "a7e0e3f122ae786a1b49923ca0f127355525062c28bb027393fbaa9cf7298443",
+  "unit_checks": {
+    "suite": "Existing Builder unit suite with explicit architecture contract cases",
+    "cases": 94,
+    "status": "passed",
+    "sdk_image_id": "sha256:35a4ae21b95d615c9c74a9a62b75d7cdcf341ffc7c9187b6cf70d9a13e1ad748",
+    "memory_limit_mib": 512,
+    "network": "none"
+  },
+  "open_gates": [
+    "Actual fresh live-build multiarch image",
+    "Frozen 32/64-bit application runtime in the final selected image"
+  ]
+}

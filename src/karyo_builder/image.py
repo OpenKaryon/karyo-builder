@@ -13,6 +13,7 @@ import uuid
 from . import __version__
 from .cli import command, sha256
 from .image_recipe import image_filename, parse_image_recipe
+from .architectures import foreign_architectures
 from .image_inputs import resolved_inputs
 from .image_size import image_size_report
 from .repository import file_inventory
@@ -161,6 +162,15 @@ def build_image(args):
             shutil.copytree(captured / 'repository', include / 'opt/karyo/archive')
             (include / 'usr/share/keyrings').mkdir(parents=True, exist_ok=True)
             shutil.copyfile(captured / 'repository/archive-keyring.gpg', include / 'usr/share/keyrings/karyo-archive.gpg')
+            # Bootstrap remains native amd64. Enable secondary package targets
+            # only inside the fresh stamped chroot before native chroot APT;
+            # never change the image-build host's dpkg configuration.
+            foreign = foreign_architectures(recipe)
+            if foreign:
+                subprocess.run(['lb', 'bootstrap'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+                for architecture in foreign:
+                    subprocess.run(['chroot', str(build / 'chroot'), 'dpkg', '--add-architecture', architecture],
+                                   check=True, stdout=log, stderr=subprocess.STDOUT)
             subprocess.run(['lb', 'build'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
         input_record = resolved_inputs(build, captured / 'repository')
         input_path = result / 'resolved_inputs.json'

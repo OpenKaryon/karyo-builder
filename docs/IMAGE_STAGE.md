@@ -102,3 +102,25 @@ APT archive operations. This can omit binary APT caches from the shipped root
 without disabling or deleting retained per-job caches and without excluding the
 explicit signed offline archive. Callers own their literal exclusion list and
 must verify actual complete-image contents independently.
+
+
+## Secondary package architecture
+
+An image recipe may opt into `"foreign_architectures": ["i386"]` and literal
+package selectors such as `libwine:i386=10.0~repack-6+karyo4`. Undeclared foreign
+selectors fail before building. Boot, kernel and debootstrap remain amd64.
+Builder completes the normal native bootstrap, invokes `dpkg --add-architecture`
+only within that fresh chroot, then resumes normal `lb build` and signed APT.
+No host foreign architecture, Wine prefix or engine rebuild is created. Input
+and size inventories retain package/version/architecture separately, including
+same-name libraries from both architectures. Existing amd64-only recipes keep
+their original native build sequence. Native repository/coinstallation and
+whole-image runtime acceptance remain distinct gates.
+
+
+[Native observations](VALIDATION_MULTIARCH.json) record separate amd64/i386
+indexes, signed APT coinstallation/upgrade, shared-file retention when removing
+one architecture, final purge and preserved non-package data in an offline
+512 MiB disposable Debian container. All 94 existing Builder unit cases pass.
+This does not accept the image-stage bootstrap branch or an application engine;
+those gates require the final fresh image and its ordinary runtime observations.

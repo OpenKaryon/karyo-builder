@@ -33,24 +33,31 @@ def main():
             digest = hashlib.file_digest(stream, "sha256").hexdigest()
         if digest != item["sha256"] or path.stat().st_size != item["bytes"]:
             raise ValueError("Captured repository input changed")
-    identities, controls = set(), []
+    foreign = spec.get("foreign_architectures", [])
+    if not isinstance(foreign, list) or any(value != "i386" for value in foreign) or len(foreign) > 1:
+        raise ValueError("Unsupported foreign package architectures")
+    targets = ["amd64", *foreign]
+    identities, versions, controls = set(), {}, []
     for item in spec["inputs"]:
         if not item["file"].endswith(".deb"):
             continue
         control = Parser().parsestr(run("dpkg-deb", "--field", inputs / item["file"]))
         name, version, arch = (control.get(field) for field in ("Package", "Version", "Architecture"))
-        if not name or not version or arch not in ("amd64", "all"):
+        if not name or not version or arch not in (*targets, "all"):
             raise ValueError("Unexpected binary package identity or architecture")
-        if name in identities:
-            raise ValueError("A repository snapshot selects one binary version/architecture per package name")
-        identities.add(name)
+        if (name, arch) in identities:
+            raise ValueError("A repository snapshot selects one binary per package/architecture")
+        if name in versions and versions[name] != version:
+            raise ValueError("Coexisting architectures must select the same package version")
+        identities.add((name, arch))
+        versions[name] = version
         controls.append({**item, "package": name, "version": version, "architecture": arch})
     work = Path("/tmp/repository-work")
     config = work / "conf"
     config.mkdir(parents=True)
     output = Path("/output/repository")
     output.mkdir()
-    architectures = "amd64 source" if any(i["file"].endswith(".dsc") for i in spec["inputs"]) else "amd64"
+    architectures = " ".join(targets + (["source"] if any(i["file"].endswith(".dsc") for i in spec["inputs"]) else []))
     values = {"Origin": spec["origin"], "Label": spec["label"], "Suite": spec["codename"],
               "Codename": spec["codename"], "Architectures": architectures,
               "Components": spec["component"], "Description": "Karyo package snapshot"}

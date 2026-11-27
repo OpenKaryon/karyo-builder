@@ -38,6 +38,19 @@ class RepositoryInputsTest(unittest.TestCase):
         self.assertEqual(digest, hashlib.sha256((self.root / "input.json").read_bytes()).hexdigest())
         self.assertNotIn(str(self.root), json.dumps(result))
 
+    def test_secondary_architecture_is_preserved_in_the_captured_contract(self):
+        self.input("fixture_1.0_i386.deb", b"native validation reads the control later")
+        self.recipe["foreign_architectures"] = ["i386"]
+        result, _ = self.capture()
+        self.assertEqual(result["architecture"], "amd64")
+        self.assertEqual(result["foreign_architectures"], ["i386"])
+
+    def test_foreign_architecture_typo_is_not_silently_ignored(self):
+        self.input("fixture_1.0_all.deb", b"fixture")
+        self.recipe["foreign_architectures"] = ["i368"]
+        with self.assertRaisesRegex(ValueError, "foreign_architectures"):
+            self.capture()
+
     def test_default_repository_is_a_seven_day_rolling_snapshot(self):
         self.input("fixture_1.0_all.deb", b"fixture")
         result, _ = self.capture()
