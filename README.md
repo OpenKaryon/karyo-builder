@@ -13,7 +13,9 @@ quilt patches using native packaging and upstream checks. See
 [the source-stage contract](docs/SOURCE_PACKAGE_STAGE.md).
 A separate [source-snapshot preparation](docs/SOURCE_SNAPSHOT_STAGE.md) captures
 exact recursive public Git trees and explicitly inventories/materializes LFS
-inputs before native packaging.
+inputs before native packaging. A separate [source view](docs/SOURCE_VIEW_STAGE.md)
+exports explicitly selected directory boundaries without changing retained source
+bytes or the original snapshot; it does not infer licensing or run a build.
 See [the package-stage contract](docs/PACKAGE_STAGE.md) and
 [reviewed migration inventory](docs/MIGRATION.md).
 

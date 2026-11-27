@@ -251,6 +251,11 @@ def main():
     snapshot.add_argument("--output", required=True)
     snapshot.add_argument("--fetch", action="store_true", help="Explicitly download missing pinned Git objects")
     snapshot.add_argument("--lfs-objects", help="Local directory of SHA256-named verified LFS objects")
+    view = subcommands.add_parser("source-view",
+        help="Export an explicit directory-filtered view of a verified source snapshot")
+    view.add_argument("recipe")
+    view.add_argument("--snapshot", required=True)
+    view.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
         if args.stage == "image":
@@ -262,6 +267,9 @@ def main():
         if args.stage == "repository":
             from .repository import build_repository
             return build_repository(args)
+        if args.stage == "source-view":
+            from .source_view import source_view
+            return source_view(args)
         if args.stage == "source-snapshot":
             from .source_snapshot import source_snapshot
             return source_snapshot(args)
