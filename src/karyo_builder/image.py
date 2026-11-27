@@ -87,7 +87,8 @@ def live_build_arguments(recipe):
     """Keep native per-job build caches separate from shipped media metadata."""
     return ['lb', 'config', '--mode', 'debian', '--distribution', 'trixie',
         '--architectures', 'amd64', '--binary-image', 'iso-hybrid',
-        '--bootloaders', 'grub-pc grub-efi', '--debian-installer', 'none',
+        '--bootloaders', 'grub-pc grub-efi', '--uefi-secure-boot', 'enable',
+        '--debian-installer', 'none',
         '--archive-areas', ' '.join(recipe['archive_areas']), '--apt-recommends', 'false',
         '--apt-secure', 'true', '--firmware-chroot', 'false', '--firmware-binary', 'false',
         '--linux-packages', 'linux-image', '--linux-flavours', 'amd64',

@@ -1,0 +1,84 @@
+{
+  "schema": 1,
+  "status": "passed",
+  "scope": "Debian package-set and exact binary module extraction; not installed upgrade or rebuilt image acceptance",
+  "DE_source": "54edad9436a5355913a7bc7b4b955bd35ab24a38",
+  "SDK_image": "sha256:02cd3106eec59ce255b282741d353a11a16c22d12e82123df724b14e8b95a1eb",
+  "package_count": 9,
+  "validation": {
+    "ctest": "passed",
+    "ctest_scope": "selected",
+    "ctest_regex": "^profile-(uplink-dns|live-dns|cold-network|carrier-refresh|main-network-startup|network-budget|runtime-activation)$"
+  },
+  "functional_CTest_targets": 7,
+  "actual_binary_module_check": {
+    "actual_packaged_modules_match": true,
+    "modules": {
+      "cold_network.py": "53e863001ec8f3eb3042fe38ae43622945722eb2d8f4c1327f2283c5b41e8785",
+      "network_watch.py": "0af1209e07cf2821b018e743b07ede04034e2a83f314145932ff15b92820dd0c",
+      "network_uplink.py": "7c4a45897bea3aa1a251679e3e94d8cefa155e921a6eeac61b9617fe0b54e190"
+    }
+  },
+  "artifacts": [
+    {
+      "package": "karyo-profile-accounts",
+      "file": "karyo-profile-accounts_0.1.3-5_amd64.deb",
+      "bytes": 164144,
+      "sha256": "cded6c6d4607d24402a0f1fc0e39aad2b920f3d7a01fd7d8f8f7bb28e1960b46"
+    },
+    {
+      "package": "karyo-profile-clipboard",
+      "file": "karyo-profile-clipboard_0.1.3-5_amd64.deb",
+      "bytes": 50900,
+      "sha256": "3998c38fd216478ed56eb50a0a66172a7958cc5732c2b88ec87df89dafb8c5bf"
+    },
+    {
+      "package": "karyo-profile-host",
+      "file": "karyo-profile-host_0.1.3-5_amd64.deb",
+      "bytes": 45980,
+      "sha256": "bb7f04150524693fc715012183f4cf8e93a2545eda388fca68378db61cc71cbe"
+    },
+    {
+      "package": "karyo-profile-external_provider-client",
+      "file": "karyo-profile-external_provider-client_0.1.3-5_amd64.deb",
+      "bytes": 46144,
+      "sha256": "8cef8005d2dc60336a96a645ff0e87e825e6dc29e9d007ad48e6ec6f681c13de"
+    },
+    {
+      "package": "karyo-profile-password-sync",
+      "file": "karyo-profile-password-sync_0.1.3-5_amd64.deb",
+      "bytes": 46392,
+      "sha256": "392c46132580b585da82d300d74a4004c666ba637113626da7acccb5cf1b6c69"
+    },
+    {
+      "package": "karyo-profile-runtime",
+      "file": "karyo-profile-runtime_0.1.3-6_amd64.deb",
+      "bytes": 47192,
+      "sha256": "7363de8f422a9cc63da271af070de1c14942e085568266d8b079b4ccea1876b7"
+    },
+    {
+      "package": "karyo-profile-session",
+      "file": "karyo-profile-session_0.1.3-5_amd64.deb",
+      "bytes": 46056,
+      "sha256": "59aa4eb75365a7668de35d3898855e008ac5315879af7feb42609464ce4117de"
+    },
+    {
+      "package": "karyo-profile-lightdm",
+      "file": "karyo-profile-lightdm_0.1.3-5_amd64.deb",
+      "bytes": 1272,
+      "sha256": "43b56264267b480e961387f3c33e8e87ad43dcfef25569bdbb63ec2209bae3b6"
+    },
+    {
+      "package": "karyo-profile-networkd",
+      "file": "karyo-profile-networkd_0.1.3-5_amd64.deb",
+      "bytes": 45852,
+      "sha256": "309a58c1feb3b5eb6c7154dcd29c93e369e9d14fe59b1dc114c1f16a0ddddf96"
+    }
+  ],
+  "native_source_receipt": "karyo-de/docs/VALIDATION_COLD_NM_DNS.json",
+  "limits": [
+    "Focused functional CTest selection; not the entire test suite",
+    "Ubuntu native source passed separately; Ubuntu package SDK was not rebuilt",
+    "Installed signed-APT upgrade and the new Standard/Workstation image cohort remain separate gates"
+  ]
+}

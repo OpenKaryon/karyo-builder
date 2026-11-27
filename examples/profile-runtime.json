@@ -5,14 +5,14 @@
   },
   "package": {
     "name": "karyo-profile-runtime",
-    "version": "0.1.3-3",
+    "version": "0.1.3-6",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Explicitly enabled Karyo isolated desktop runtime",
     "section": "admin",
     "depends": [
-      "karyo-profile-host (= 0.1.3-2)",
-      "karyo-profile-session (= 0.1.3-2)",
+      "karyo-profile-host (= 0.1.3-5)",
+      "karyo-profile-session (= 0.1.3-5)",
       "nftables",
       "systemd-resolved",
       "dbus",

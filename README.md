@@ -1,10 +1,10 @@
 # Karyo Builder
 
-Karyo Builder is the planned configuration-driven build tool for Karyo Linux
-and Karyo Workstation. It will build native packages, prepare a package
-repository and produce installation images from versioned configuration.
+Karyo Builder builds native packages, signed local package repositories and
+installation images for Karyo Linux and its Workstation edition from versioned
+configuration. Native commands have separate captured inputs and manifests.
 
-**Status: package, source and local repository stages implemented.** The CLI exports a Git revision,
+**Status: package, source, local repository and native image stages implemented.** The CLI exports a Git revision,
 builds/tests native CMake components in isolated Debian 13 or Ubuntu 26.04
 containers and produces DEBs with logs, input hashes and a build manifest. Runtime ELF
 dependencies are calculated with Debian's dpkg-shlibdeps.
@@ -24,10 +24,14 @@ binary/source inputs with native reprepro and signs snapshots through an
 explicit local GnuPG context. Signed APT install/upgrade/purge has ordinary
 Debian container acceptance. Publication is not implemented.
 
-The image YAML and full-build commands below remain design examples.
-An initial native [image stage](docs/IMAGE_STAGE.md) now invokes live-build in a
-dedicated Debian VM. Real ISO build/boot acceptance and the complete distribution
-pipeline are still pending.
+The image YAML and full-build commands below remain design examples. The
+supported JSON [image stage](docs/IMAGE_STAGE.md) invokes live-build in a
+dedicated Debian 13 VM. Both Karyo Linux edition recipes produced actual hybrid
+ISOs with separate contents/source, BIOS/UEFI boot and offline-install evidence.
+Read the [distribution QA report](https://github.com/OpenKaryon/karyo-linux/blob/main/docs/QA_REPORT.md)
+for exact image hashes, completed paths and remaining gates. A built manifest
+still does not certify arbitrary recipes, physical hardware or a production
+release channel.
 
 ```sh
 docker build -t karyo-builder:trixie environments/debian13

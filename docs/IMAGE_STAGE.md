@@ -63,11 +63,15 @@ live-build may leave guest mounts; inspect mount identities and use the native
 live-build cleanup workflow before deleting anything. Builder never recursively
 deletes a failed chroot. No existing image is overwritten.
 
-Initial validation: four contract cases pass on the controller. The actual
-Debian 13 live-build configuration accepts per-job index/package caches with
-APT security enabled and shipped APT/source lists disabled; generated config
-values were inspected. A complete image with that refined policy and real live
-boots remain separate pending observations at this checkpoint.
+The original controller checkpoint passed four contract cases and inspected
+the actual Debian 13 live-build configuration: per-job package/index caches,
+APT signature checks and omitted ordinary shipped APT lists. Later native
+distribution integration produced both edition ISOs through this same command.
+Their exact manifests, source mappings, signed artifacts and BIOS/UEFI live and
+offline-install observations are recorded in the
+[distribution QA report](https://github.com/OpenKaryon/karyo-linux/blob/main/docs/QA_REPORT.md).
+That evidence belongs to its captured recipes and source revisions; contract
+tests or a successful build alone still do not qualify another image.
 
 Captured configuration may also provide live-build's ordinary bootloaders
 template directory. It is copied after lb config with the same committed
@@ -144,3 +148,12 @@ The original selected versions and architectures are retained; no live-build
 fork or compatibility-engine patch is used. The final shipped package inventory
 must independently match the original recipe. Fresh-image native acceptance
 remains separate from contract and APT-plan checks.
+
+
+The amd64 live-build invocation explicitly requests `--uefi-secure-boot enable`.
+Missing signed live-loader inputs must fail the build rather than depend on the
+tool's automatic policy. Debian still supplies and signs shim, GRUB and the
+kernel; Builder does not create an image signing key or enroll firmware keys.
+This setting qualifies no runtime by itself. The exact ISO must separately boot
+with Secure Boot enabled, and the distribution installer must preserve the
+signed chain on its installed ESP, including its fallback path.
