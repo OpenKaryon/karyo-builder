@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "status": "passed",
+  "results": {
+    "standard": {
+      "upstream_discovered_architectures": [
+        "amd64",
+        "i386"
+      ],
+      "exact_pins_selected": 60,
+      "planned_installations": 1140,
+      "plan_sha256": "c18830e4db4879c964ed163f35351b116c0ff2f82b20946a3690c60cb2aadbd2",
+      "preferences_sha256": "ea4d30e7eb2b7692933217f387ff8bb53e460a9228a7f897e0a47d92c1cdfda6",
+      "missing_exact_version_fails_without_fallback": true
+    },
+    "workstation": {
+      "upstream_discovered_architectures": [
+        "amd64",
+        "i386"
+      ],
+      "exact_pins_selected": 72,
+      "planned_installations": 1181,
+      "plan_sha256": "902ce1a05189f2ec1db5b2a52c335afdf6829ddbaa22bd93a74f32dcc8c6f8a3",
+      "preferences_sha256": "9a7fb55f1a648ee9062711e16f042cece9434cadce2240bc440b755f7b1abd27"
+    }
+  },
+  "host_dpkg_and_architecture_unchanged": true,
+  "scope": "Contract and actual package planning only; final image, cleanup and runtime acceptance remain separate.",
+  "unit_cases_passed": 99,
+  "native_base": "Debian 13, installed live-build architecture discovery and offline native APT"
+}

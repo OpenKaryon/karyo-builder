@@ -15,6 +15,7 @@ from .cli import command, sha256
 from .image_recipe import image_filename, parse_image_recipe
 from .architectures import foreign_architectures
 from .image_inputs import resolved_inputs
+from .image_packages import package_plan
 from .image_size import image_size_report
 from .repository import file_inventory
 
@@ -128,6 +129,9 @@ def build_image(args):
             recipe['configuration_directory'], captured / 'configuration')
         (captured / 'image-recipe.json').write_bytes(raw)
         (captured / 'repository-manifest.json').write_bytes(repository_raw)
+        plan = package_plan(recipe)
+        plan_path = result / 'package_plan.json'
+        plan_path.write_text(json.dumps(plan, indent=2) + '\n')
         build = work / 'live'
         build.mkdir()
         arguments = live_build_arguments(recipe)
@@ -136,9 +140,11 @@ def build_image(args):
             shutil.copytree(config, build / 'config', dirs_exist_ok=True)
             lists = build / 'config/package-lists'
             lists.mkdir(exist_ok=True)
-            (lists / 'karyo.list.chroot').write_text('\n'.join(recipe['packages']) + '\n')
+            (lists / 'karyo.list.chroot').write_text('\n'.join(plan['packages']) + '\n')
             archives = build / 'config/archives'
             archives.mkdir(exist_ok=True)
+            if plan['build_apt_preferences']:
+                (archives / 'karyo-versions.pref.chroot').write_text(plan['build_apt_preferences'])
             component = repository['configuration']['component']
             # Native live-build bind-mounts file repositories before its APT
             # phase and unmounts them afterwards. No unsigned packages.chroot.
@@ -198,6 +204,7 @@ def build_image(args):
         (result / 'repository-manifest.json').write_bytes(repository_raw)
         manifest = {'schema': 1, 'kind': 'live-image', 'status': 'built', 'builder_version': __version__,
             'recipe': {'sha256': sha256(captured / 'image-recipe.json'), 'resolved': recipe},
+            'package_plan': {'file': plan_path.name, 'sha256': sha256(plan_path)},
             'configuration': source_record, 'repository_manifest_sha256': args.repository_manifest_sha256,
             'resolved_inputs': {'file': input_path.name, 'sha256': sha256(input_path),
                                 'installed_packages': len(input_record['installed']),

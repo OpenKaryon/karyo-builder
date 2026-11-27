@@ -124,3 +124,23 @@ one architecture, final purge and preserved non-package data in an offline
 512 MiB disposable Debian container. All 94 existing Builder unit cases pass.
 This does not accept the image-stage bootstrap branch or an application engine;
 those gates require the final fresh image and its ordinary runtime observations.
+
+
+## Exact package versions and native lists
+
+The selected recipe remains an exact APT selector list, including qualified
+architectures and epoch-bearing versions. Builder records package_plan.json and
+its hash, queues plain package/architecture names for live-build, and puts the
+exact-version choices in karyo-versions.pref.chroot. Each exact pin rejects all
+other versions, so a missing selected input fails instead of taking an arbitrary
+new candidate. Native chroot_archives installs these build-only preferences
+before package installation and removes them during its normal cleanup. They
+do not become an installed-system update policy.
+
+This avoids native Discover_package_architectures interpreting the version
+suffix in package:architecture=version as an architecture. Epoch-bearing versions
+are also retained exactly in the APT preferences rather than embedded in the list.
+The original selected versions and architectures are retained; no live-build
+fork or compatibility-engine patch is used. The final shipped package inventory
+must independently match the original recipe. Fresh-image native acceptance
+remains separate from contract and APT-plan checks.
