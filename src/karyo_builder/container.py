@@ -167,7 +167,16 @@ def main():
          "-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu",
          "-DCMAKE_INSTALL_SYSCONFDIR=/etc",
          "-DBUILD_TESTING=OFF" if args.build_only else "-DBUILD_TESTING=ON"])
-    run(["cmake", "--build", build, "--parallel", args.jobs])
+    target_sets = [recipe["build"].get("targets") for recipe in recipes]
+    selected_targets = []
+    if any(target_sets):
+        if not all(target_sets):
+            raise ValueError("A package set must select explicit targets for every component or none")
+        if not args.build_only and args.test_regex is None:
+            raise ValueError("Explicit build targets require --test-regex or an explicit --build-only stage")
+        selected_targets = list(dict.fromkeys(target for targets in target_sets for target in targets))
+    run(["cmake", "--build", build, "--parallel", args.jobs,
+         *(["--target", *selected_targets] if selected_targets else [])])
     if args.build_only:
         validation = {"ctest": "not-run", "ctest_scope": "none", "ctest_regex": None}
     else:

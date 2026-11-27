@@ -1,0 +1,45 @@
+{
+  "schema": 1,
+  "scope": "Explicit CMake package targets with unchanged install/dependency validation",
+  "native_observation": {
+    "schema": 1,
+    "artifact": {
+      "file": "karyo-macos_0.1.0-2_amd64.deb",
+      "sha256": "750fb0fd5469df1d8d8acdc86a087fb5cd807b3617fa8256888018f44a501efc",
+      "bytes": 126960
+    },
+    "source": {
+      "revision": "4324c7d158e15449076ec55cdd9e17dece26a3e5",
+      "archive_sha256": "1ff72e8beac364aaeb9c536812daec2c17c7862ad369ab0e01391dc0db4fd631",
+      "source_date_epoch": 1795713372,
+      "reference": "4324c7d158e15449076ec55cdd9e17dece26a3e5"
+    },
+    "validation": {
+      "ctest": "passed",
+      "ctest_scope": "selected",
+      "ctest_regex": "^macos-picker-lifecycle$",
+      "dpkg_deb": "passed"
+    },
+    "selected_targets": [
+      "karyo-macos-picker",
+      "karyo-macos-picker-test"
+    ],
+    "native_build_steps": 46,
+    "prior_native_deb_sha256": "750fb0fd5469df1d8d8acdc86a087fb5cd807b3617fa8256888018f44a501efc",
+    "byte_identical_to_prior_native_deb": true,
+    "original_host_controller": "Timed out, retained separately, not an accepted stage",
+    "original_native_producer": "Now absent; original positive CTest/native DEB retained separately",
+    "scope": "Actual current Qt picker and selected lifecycle; no Darling runtime build/change"
+  },
+  "unit_suite": {
+    "status": "passed",
+    "cases": 96,
+    "sdk_image_id": "sha256:35a4ae21b95d615c9c74a9a62b75d7cdcf341ffc7c9187b6cf70d9a13e1ad748",
+    "network": "none",
+    "memory_limit_mib": 512
+  },
+  "limitations": [
+    "The old host controller timed out; its native positive result is retained separately and is not claimed as a successful host stage",
+    "No compatibility engine was rebuilt, modified or newly qualified"
+  ]
+}

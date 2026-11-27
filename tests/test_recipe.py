@@ -33,6 +33,18 @@ class PackageRecipeTest(unittest.TestCase):
         recipe, _ = self.load(self.valid)
         self.assertEqual(recipe["source"]["revision"], "v0.1.0")
 
+    def test_explicit_cmake_targets_are_captured_without_changing_default_builds(self):
+        self.valid["build"]["targets"] = ["example-app", "example-app-test"]
+        recipe, _ = self.load(self.valid)
+        self.assertEqual(recipe["build"]["targets"], ["example-app", "example-app-test"])
+
+    def test_target_selection_must_be_a_distinct_nonempty_name_list(self):
+        for targets in ([], "all", ["example", "example"], ["two words"], ["--target"], [None]):
+            with self.subTest(targets=targets):
+                self.valid["build"]["targets"] = targets
+                with self.assertRaisesRegex(ValueError, "build.targets"):
+                    self.load(self.valid)
+
     def test_invalid_contracts(self):
         for section, key, value in (
             ("package", "name", "../escape"),

@@ -37,7 +37,16 @@ def parse_recipe(data, directory):
     text(source["revision"], "source.revision")
     source["path"] = str((Path(directory) / source["path"]).resolve())
     validate_package(recipe["package"])
-    fields(recipe["build"], ("directory", "component"), "build")
+    build_fields = ["directory", "component"]
+    if isinstance(recipe["build"], dict) and "targets" in recipe["build"]:
+        build_fields.append("targets")
+    fields(recipe["build"], build_fields, "build")
+    if "targets" in recipe["build"]:
+        targets = recipe["build"]["targets"]
+        if (not isinstance(targets, list) or not targets
+                or any(not isinstance(target, str) or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.:+-]*", target) for target in targets)
+                or len(set(targets)) != len(targets)):
+            raise ValueError("build.targets must be a non-empty distinct list of literal CMake target names")
     directory = text(recipe["build"]["directory"], "build.directory")
     if directory.startswith(("/", "\\")) or "\\" in directory or ":" in directory or ".." in directory.split("/"):
         raise ValueError("build.directory must remain inside the source tree")
