@@ -5,15 +5,19 @@
   },
   "package": {
     "name": "karyo-profile-networkd",
-    "version": "0.1.3-5",
+    "version": "0.1.3-7",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Optional networkd cooperation with separately owned desktop routing",
     "section": "admin",
     "depends": [
-      "karyo-profile-accounts (= 0.1.3-5)",
+      "karyo-profile-accounts (= 0.1.3-6)",
       "systemd-networkd | systemd (>= 249)"
-    ]
+    ],
+    "maintainer_scripts": {
+      "postinst": "profiles/package/manager_reload",
+      "postrm": "profiles/package/manager_reload"
+    }
   },
   "build": {
     "directory": "profiles",

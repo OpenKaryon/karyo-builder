@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-session-entry",
-    "version": "0.1.0-1",
+    "version": "0.1.0-2",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Karyo Wayland entry and preflight launcher",
@@ -15,7 +15,8 @@
       "dbus-user-session",
       "qt6-wayland",
       "karyo-style (= 0.1.0-1)",
-      "dex"
+      "dex",
+      "xdg-user-dirs"
     ]
   },
   "build": {

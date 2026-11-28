@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-session",
-    "version": "0.1.0-1",
+    "version": "0.1.0-2",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Standalone Karyo desktop session",
@@ -13,7 +13,7 @@
     "depends": [
       "karyo-shell (= 0.1.0-1)",
       "karyo-lock (= 0.1.0-1)",
-      "karyo-session-entry (= 0.1.0-1)",
+      "karyo-session-entry (= 0.1.0-2)",
       "xdg-desktop-portal",
       "xdg-desktop-portal-gtk",
       "xdg-desktop-portal-wlr",
@@ -26,7 +26,7 @@
     ]
   },
   "build": {
-    "directory": ".",
+    "directory": "session",
     "component": "session-bundle"
   }
 }

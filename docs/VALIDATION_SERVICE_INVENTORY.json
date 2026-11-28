@@ -1,0 +1,262 @@
+{
+  "status": "native build and exact package readback observed",
+  "scope": "Nine package component inputs; source-overlay runtime acceptance is separate from installed package/image upgrades",
+  "source_revision": "ff1b06e904dd6f3e9c51dfcc1567b26ae50340e6",
+  "source_archive_sha256": "99190c1604d11031599aa8331b4c0da0e45b91fc52a333f8fc45f6a342c74ad8",
+  "versions": {
+    "karyo-profile-accounts": "0.1.3-6",
+    "karyo-profile-clipboard": "0.1.3-6",
+    "karyo-profile-host": "0.1.3-6",
+    "karyo-profile-external_provider-client": "0.1.3-6",
+    "karyo-profile-password-sync": "0.1.3-6",
+    "karyo-profile-session": "0.1.3-7",
+    "karyo-profile-lightdm": "0.1.3-7",
+    "karyo-profile-networkd": "0.1.3-7",
+    "karyo-profile-runtime": "0.1.3-8"
+  },
+  "bases": {
+    "debian": {
+      "packages": {
+        "karyo-profile-accounts": {
+          "version": "0.1.3-6",
+          "sha256": "9c77d503700b0c1a117bf5c0f9339ce2c4663ab4ab8ff6f6ac679f52ef08f6a3",
+          "bytes": 164704
+        },
+        "karyo-profile-clipboard": {
+          "version": "0.1.3-6",
+          "sha256": "f68eadb7d887aa65183e3aebdaa3325b25fe7a8ae319e686a9b6b8e75bd2d90c",
+          "bytes": 51052
+        },
+        "karyo-profile-host": {
+          "version": "0.1.3-6",
+          "sha256": "7c4af61a5508247cc29e947e68e017b8b0d0af53cf85ed4668233b624f8319f0",
+          "bytes": 46116
+        },
+        "karyo-profile-lightdm": {
+          "version": "0.1.3-7",
+          "sha256": "1bdc1916e2b83040e53bab3b80375228861a4cd857fb378ec856b5af99a43e13",
+          "bytes": 1624
+        },
+        "karyo-profile-external_provider-client": {
+          "version": "0.1.3-6",
+          "sha256": "081d2e38e3817f689328d1b58c2f0134e2b6f74cbac0a8ca95cc0ec2c5bac924",
+          "bytes": 46256
+        },
+        "karyo-profile-networkd": {
+          "version": "0.1.3-7",
+          "sha256": "9d4dac47287719715367ca6bf3ea62ab7ea6abdb68f99c4ad93a12748c915030",
+          "bytes": 46332
+        },
+        "karyo-profile-password-sync": {
+          "version": "0.1.3-6",
+          "sha256": "5c572d79542ea7b34fab70e4bbd77d2e9881d3b2098f44b7e85e43b38ea341fb",
+          "bytes": 46520
+        },
+        "karyo-profile-runtime": {
+          "version": "0.1.3-8",
+          "sha256": "2db691f6344ba99d304cdd5a363215428ca68f4d40f535001aa0464a38206722",
+          "bytes": 47320
+        },
+        "karyo-profile-session": {
+          "version": "0.1.3-7",
+          "sha256": "2834908b398b3fb04a06be1e11e96c6e4e64097c2091449c0d358c95b8794860",
+          "bytes": 46156
+        }
+      },
+      "packaged_modules_match_source": true,
+      "exact_dependency_closure": true,
+      "package_CTest": "not-run; existing selected source suites passed separately"
+    },
+    "ubuntu": {
+      "packages": {
+        "karyo-profile-accounts": {
+          "version": "0.1.3-6",
+          "sha256": "eebb53f429429c6487022146b146901ee52c8340e16629e829387832ba99a0c3",
+          "bytes": 166950
+        },
+        "karyo-profile-clipboard": {
+          "version": "0.1.3-6",
+          "sha256": "6bdff943b26ead66d692c6b764fc9813e130a47e17dce12ca2b54b8d06312ccf",
+          "bytes": 51866
+        },
+        "karyo-profile-host": {
+          "version": "0.1.3-6",
+          "sha256": "947014723c8de2dee56fda55e2ff35ca091fb90ced77864d3b8ea03013c90e9c",
+          "bytes": 46746
+        },
+        "karyo-profile-lightdm": {
+          "version": "0.1.3-7",
+          "sha256": "e23699ea7c9db8c4bb4d984369ee0e768d9271b7a39923eb45a2c18e6f4016ea",
+          "bytes": 1426
+        },
+        "karyo-profile-external_provider-client": {
+          "version": "0.1.3-6",
+          "sha256": "ba091b6626606b98542b3930a5f4157fedf23cdb8959269f2c927a50cd4fbeb1",
+          "bytes": 46968
+        },
+        "karyo-profile-networkd": {
+          "version": "0.1.3-7",
+          "sha256": "2b5b3d19af821aceb2f4e2406579e034e5f8b1e29aef9706470e559c9658d68e",
+          "bytes": 47024
+        },
+        "karyo-profile-password-sync": {
+          "version": "0.1.3-6",
+          "sha256": "b894b4eecbc722226f1642580575852e23f0f7b7bf2af299a3a6879a516e3c39",
+          "bytes": 47230
+        },
+        "karyo-profile-runtime": {
+          "version": "0.1.3-8",
+          "sha256": "14b72fbaf9602d7a354eb5d3f5972c1fd5892f5059f77c84811311b7608165ea",
+          "bytes": 48020
+        },
+        "karyo-profile-session": {
+          "version": "0.1.3-7",
+          "sha256": "f76c51c24a823a056563b9f6f15a54bcb46ffc6437162952b48056539023220f",
+          "bytes": 46824
+        }
+      },
+      "packaged_modules_match_source": true,
+      "exact_dependency_closure": true,
+      "package_CTest": "not-run; existing selected source suites passed separately"
+    }
+  },
+  "installed_upgrade": {
+    "original_candidate": {
+      "debian": {
+        "status": "installed-native-entry-observed",
+        "versions": {
+          "karyo-profile-accounts": "0.1.3-6",
+          "karyo-profile-host": "0.1.3-6",
+          "karyo-profile-session": "0.1.3-7",
+          "karyo-profile-lightdm": "0.1.3-7",
+          "karyo-profile-networkd": "0.1.3-7",
+          "karyo-profile-runtime": "0.1.3-8"
+        },
+        "absent_optional_packages": [
+          "karyo-profile-clipboard",
+          "karyo-profile-external_provider-client",
+          "karyo-profile-password-sync"
+        ],
+        "removals": 0,
+        "extra_packages": 0,
+        "signature_checks_enabled": true,
+        "PAM_LightDM_and_user_note_identities_preserved": true,
+        "native_lightdm_PAM_and_compositor_observed": true,
+        "result_sha256": "a11a3edb01cfaed84b0d5d58690f09a3221824004ad39e470e0dbf7cd187103f",
+        "native_invocation_successfully_deactivated": true,
+        "Home_frame_viewed": true,
+        "fixture_normal_shutdown": true
+      },
+      "ubuntu": {
+        "status": "failed-after-successful-APT",
+        "cause": "needrestart automatically restarted the host controller and physical-network helper",
+        "needrestart_version": "3.11-1ubuntu2",
+        "native_target_entry": "not-run; preservation guard stopped first"
+      }
+    },
+    "restart_selection_follow_up": {
+      "source_revision": "d74d1f2fc6f234075f527b63441f579ed46ba0fd",
+      "selected_versions": {
+        "karyo-profile-accounts": "0.1.3-6",
+        "karyo-profile-clipboard": "0.1.3-6",
+        "karyo-profile-host": "0.1.3-7",
+        "karyo-profile-lightdm": "0.1.3-7",
+        "karyo-profile-external_provider-client": "0.1.3-6",
+        "karyo-profile-networkd": "0.1.3-7",
+        "karyo-profile-password-sync": "0.1.3-6",
+        "karyo-profile-runtime": "0.1.3-9",
+        "karyo-profile-session": "0.1.3-7"
+      },
+      "package_components": {
+        "debian": {
+          "karyo-profile-host": {
+            "version": "0.1.3-7",
+            "file": "karyo-profile-host_0.1.3-7_amd64.deb",
+            "sha256": "99b5d26d3a5f8011fe6b1a564498b6dc2eab0467c51d7417dc6fe9f7396a7810",
+            "bytes": 46652,
+            "registered_conffile": "/etc/needrestart/conf.d/karyo-profile-host.conf",
+            "policy_sha256": "a58e355fda04476124ad35a1df6ade8bf2133ee7a6fff63cb32674f66f8e018d"
+          },
+          "karyo-profile-runtime": {
+            "version": "0.1.3-9",
+            "file": "karyo-profile-runtime_0.1.3-9_amd64.deb",
+            "sha256": "5e0b2264e2e21e1f34bc702b1611aa6f4e6ae48bfd868f22cfb135f22b512028",
+            "bytes": 47852,
+            "registered_conffile": "/etc/needrestart/conf.d/karyo-physical-network.conf",
+            "policy_sha256": "7a34307f2a127e28164919a894b5688445c8bee6daa8de4292d3884c083344c8"
+          }
+        },
+        "ubuntu": {
+          "karyo-profile-host": {
+            "version": "0.1.3-7",
+            "file": "karyo-profile-host_0.1.3-7_amd64.deb",
+            "sha256": "8b367699ded61218266623e5f4ad83b0ef062dbfccf8afcf0ee42c537e226a95",
+            "bytes": 47286,
+            "registered_conffile": "/etc/needrestart/conf.d/karyo-profile-host.conf",
+            "policy_sha256": "a58e355fda04476124ad35a1df6ade8bf2133ee7a6fff63cb32674f66f8e018d"
+          },
+          "karyo-profile-runtime": {
+            "version": "0.1.3-9",
+            "file": "karyo-profile-runtime_0.1.3-9_amd64.deb",
+            "sha256": "15e12c2df4d1598518d527165a66d02ead22b003cae3c0c1336a12ebb912e04c",
+            "bytes": 48560,
+            "registered_conffile": "/etc/needrestart/conf.d/karyo-physical-network.conf",
+            "policy_sha256": "7a34307f2a127e28164919a894b5688445c8bee6daa8de4292d3884c083344c8"
+          }
+        }
+      },
+      "native_configuration": {
+        "debian": {
+          "component_configuration": "passed",
+          "native_Perl_load": "passed",
+          "exact_and_unrelated_service_cases": 7,
+          "global_mode_and_existing_selections_preserved": true
+        },
+        "ubuntu": {
+          "component_configuration": "passed",
+          "native_Perl_load": "passed",
+          "exact_and_unrelated_service_cases": 7,
+          "global_mode_and_existing_selections_preserved": true
+        }
+      },
+      "ubuntu_installed_upgrade": {
+        "needrestart_version": "3.11-1ubuntu2",
+        "versions": {
+          "karyo-profile-accounts": "0.1.3-6",
+          "karyo-profile-host": "0.1.3-7",
+          "karyo-profile-session": "0.1.3-7",
+          "karyo-profile-lightdm": "0.1.3-7",
+          "karyo-profile-networkd": "0.1.3-7",
+          "karyo-profile-runtime": "0.1.3-9"
+        },
+        "absent_optional_packages": [
+          "karyo-profile-clipboard",
+          "karyo-profile-external_provider-client",
+          "karyo-profile-password-sync"
+        ],
+        "removals": 0,
+        "extra_packages": 0,
+        "signature_checks_enabled": true,
+        "public_only_signatures_independently_verified": true,
+        "native_APT_verifier_unmodified": true,
+        "actual_APT_deferral_of_both_services": true,
+        "global_restart_mode_and_APT_hook_preserved": true,
+        "original_module_bytes_matched_installed_dpkg_baseline_before_APT": true,
+        "new_module_bytes_match_package_after_APT": true,
+        "unrelated_package_versions_unchanged": true,
+        "package_audit_clean": true,
+        "host_and_carrier_PID_start_unchanged_during_APT": true,
+        "PAM_LightDM_and_user_note_identities_preserved": true,
+        "native_lightdm_PAM_and_compositor_observed": true,
+        "source_overlay_used_before_APT": false,
+        "result_sha256": "0806b7a4f95c4ce5c56a7cb8e0c6594212d16dcadb1daf346c9765750730a08d",
+        "native_invocation_successfully_deactivated": true,
+        "Home_frame_viewed": true,
+        "fixture_normal_shutdown": true,
+        "live_family_or_VPN_traffic_during_update": "not-tested; original context retired before APT"
+      },
+      "debian_policy_installed_upgrade": "not-run; original inventory cohort and new policy staging are separate gates"
+    }
+  },
+  "new_ISO": "not-built"
+}
