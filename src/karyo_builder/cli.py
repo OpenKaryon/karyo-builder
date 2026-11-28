@@ -233,6 +233,15 @@ def main():
     sign.add_argument("--gnupg-home", required=True)
     sign.add_argument("--key", required=True, help="Complete primary or signing-key fingerprint")
     sign.add_argument("--gpg", default="gpg", help="Existing GnuPG executable; no key is copied to a build image")
+    publication = subcommands.add_parser("repository-publication", help="Prepare a verified static APT site without uploading")
+    publication.add_argument("snapshot")
+    publication.add_argument("--manifest-sha256", required=True)
+    publication.add_argument("--key", required=True, help="Complete trusted publisher fingerprint")
+    publication.add_argument("--base-url", required=True, help="Explicit HTTPS archive URL ending in /apt/")
+    publication.add_argument("--output", required=True)
+    publication.add_argument("--previous", help="Previous prepared site whose package and hashed-index files must remain available")
+    publication.add_argument("--previous-manifest-sha256")
+    publication.add_argument("--max-bytes", type=int, default=950000000, help="Conservative static-site byte budget")
     source_build = subcommands.add_parser("source-package",
         help="Rebuild checksummed Debian quilt source with ordered downstream patches")
     source_build.add_argument("recipe")
@@ -261,6 +270,9 @@ def main():
         if args.stage == "image":
             from .image import build_image
             return build_image(args)
+        if args.stage == "repository-publication":
+            from .repository_publication import prepare_publication
+            return prepare_publication(args)
         if args.stage == "repository-sign":
             from .repository_sign import sign_repository
             return sign_repository(args)

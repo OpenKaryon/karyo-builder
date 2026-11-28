@@ -130,3 +130,8 @@ inferred from this container acceptance.
 Observed results: [native repository acceptance](VALIDATION_REPOSITORY_STAGE.md).
 
 The two explicit validity policies have separate [native acceptance](VALIDATION_ARCHIVE_VALIDITY.md).
+
+
+Static hosting preparation is a separate [publication stage](PUBLICATION_STAGE.md).
+It verifies the selected publisher, preserves old clients and produces a local
+site without uploading or generating a release key.

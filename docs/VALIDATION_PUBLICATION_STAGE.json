@@ -1,0 +1,55 @@
+{
+  "schema": 1,
+  "scope": "Local native production repository/signing/publication stages and signed HTTP APT lifecycle with temporary own fixtures; no external deployment",
+  "status": "passed",
+  "source_files": {
+    "src/karyo_builder/repository_publication.py": "d9276332d4c637ac18df3777319ef4c26f10a3ffec8f034eadb2af93cd37efca",
+    "src/karyo_builder/cli.py": "ae931b362cee2892bc62d179e55dc9278f2f5a26a4312c87052cb6bd7fe25515",
+    "tests/test_repository_publication.py": "13708437d29a319834326bdaa98543406bc173684f6c8e1b47c65c5ab974cc4a"
+  },
+  "native": [
+    {
+      "apt": "apt 3.0.4 (amd64)",
+      "signature_bypass": false,
+      "cached_old_index_install_after_channel_switch": true,
+      "modified_conffile_and_user_data_preserved": true,
+      "retained_file_count": 3,
+      "publication_manifests": [
+        "a393ec8074df1c4b3166dd4d1cb7e8a00fdf8a8f482cd3abaa1889ed01584062",
+        "3d1647692a0c990f69dc5a86d77156b85d9cfa2896d497a9c36c389634af090d"
+      ],
+      "private_key_exported": false,
+      "network": "loopback only",
+      "base": "debian",
+      "consumer_image": "sha256:4f57ba23f924f6a738a3bc3f3cee3521914f54a7356783e96c998276f842998e"
+    },
+    {
+      "apt": "apt 3.2.1 (amd64)",
+      "signature_bypass": false,
+      "cached_old_index_install_after_channel_switch": true,
+      "modified_conffile_and_user_data_preserved": true,
+      "retained_file_count": 3,
+      "publication_manifests": [
+        "8df0c30b9ad776acfea38aad24a5457be245c67ea71461b195871b39cf72c55d",
+        "9e2b9633f03b01ee087387b4eec47ea9e6a4e49935f8f3cd0b74d275117220df"
+      ],
+      "private_key_exported": false,
+      "network": "loopback only",
+      "base": "ubuntu",
+      "consumer_image": "sha256:1a13f904a802cb4433fdc0413852373ffdd3a0d38828794ec434ccc6d03400d3"
+    }
+  ],
+  "unit_cases_per_native_base": 7,
+  "existing_repository_recipe_cases": 10,
+  "original_attempts_retained": [
+    "Debian first consumer stopped before installation because gpgv was missing",
+    "Debian second consumer stopped at native compressed-only Sources representation; exact signed-content reconstruction added"
+  ],
+  "open_gates": [
+    "Actual GitHub Pages deployment and HTTPS consumption",
+    "Permanent publisher key creation, verified recovery and archive-keyring bootstrap",
+    "Online refresh and key rotation",
+    "Actual large optional application release source and payload",
+    "Installed desktop and physical hardware acceptance are separate"
+  ]
+}
