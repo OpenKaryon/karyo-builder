@@ -41,7 +41,10 @@ Example schema (paths are relative to this JSON file; fill actual SHA256s):
 Only exact fields are accepted. The supported targets are Debian 13/trixie
 and Ubuntu 26.04/resolute. Native amd64 remains the default; build.architecture
 can explicitly select i386 with a matching Linux386 image. Archives are tar.gz/xz/bz2/zst parts of the
-selected DSC; native source and non-quilt formats are outside this stage.
+selected DSC. Detached `.asc` companions for those archives, when declared by
+the DSC, are captured as checksummed source parts too; none may be omitted.
+Capturing them does not claim PGP signer verification. Native source and
+non-quilt formats are outside this stage.
 Expected binaries are a required subset: automatically generated debug packages
 and other native outputs are retained too. The resulting version appends a plus
 and revision to the complete native source version.

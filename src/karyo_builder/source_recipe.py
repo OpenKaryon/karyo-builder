@@ -101,7 +101,7 @@ def capture_recipe(path, destination):
 
     source = recipe["source"]
     captured_dsc = capture([source["dsc"]], "sources", r"\.dsc")[0]
-    captured_archives = capture(source["archives"], "sources", r"\.tar\.(?:xz|gz|bz2|zst)")
+    captured_archives = capture(source["archives"], "sources", r"\.tar\.(?:xz|gz|bz2|zst)(?:\.asc)?")
     if captured_dsc["file"] in {item["file"] for item in captured_archives}:
         raise ValueError("Source control and archive names must be distinct")
     patches = capture(recipe["patches"], "patches", r"\.patch")

@@ -62,6 +62,25 @@ class SourceInputsTest(unittest.TestCase):
         self.assertEqual([p["file"] for p in result["patches"]], ["first.patch", "second.patch"])
         self.assertEqual(digest, hashlib.sha256((self.root / "captured.json").read_bytes()).hexdigest())
 
+    def test_dsc_declared_detached_signature_is_captured_with_its_archive(self):
+        signature = self.root / (self.original.name + ".asc")
+        signature.write_bytes(b"opaque detached signature fixture")
+        signature_entry = (" " + hashlib.sha256(signature.read_bytes()).hexdigest()
+                           + f" {signature.stat().st_size} {signature.name}\n")
+        self.dsc.write_bytes(self.dsc.read_bytes() + signature_entry.encode())
+        self.recipe["source"]["dsc"] = self.entry(self.dsc)
+        self.recipe["source"]["archives"].append(self.entry(signature))
+
+        result, _ = self.capture()
+        captured = self.root / "captured/sources" / signature.name
+        self.assertEqual(captured.read_bytes(), signature.read_bytes())
+        self.assertIn(signature.name, [item["file"] for item in result["source"]["archives"]])
+
+        omitted = copy.deepcopy(self.recipe)
+        omitted["source"]["archives"].pop()
+        with self.assertRaisesRegex(ValueError, "DSC archives"):
+            self.capture(omitted, "missing-detached-signature")
+
     def test_native_architecture_is_explicit_and_old_inputs_keep_their_default(self):
         original = copy.deepcopy(self.recipe)
         default, _ = self.capture(label="default-architecture")
