@@ -22,7 +22,7 @@
       "xterm | x-terminal-emulator",
       "polkitd",
       "slurp",
-      "karyo-fonts (= 0.1.0-1)"
+      "karyo-fonts (= 0.1.0-2)"
     ]
   },
   "build": {

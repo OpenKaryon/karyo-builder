@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-vmware-shutdown",
-    "version": "0.1.0-1",
+    "version": "0.1.0-2",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Optional VMware file-transfer release before session shutdown",

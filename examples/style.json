@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-style",
-    "version": "0.1.0-1",
+    "version": "0.1.0-2",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Karyo style plugin for Qt 6 applications",

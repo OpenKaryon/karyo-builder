@@ -12,7 +12,7 @@
     "section": "x11",
     "depends": [
       "qt6-wayland",
-      "karyo-fonts (= 0.1.0-1)"
+      "karyo-fonts (= 0.1.0-2)"
     ]
   },
   "build": {
