@@ -80,5 +80,6 @@
     "Focused functional CTest selection; not the entire test suite",
     "Ubuntu native source passed separately; Ubuntu package SDK was not rebuilt",
     "Installed signed-APT upgrade and the new Standard/Workstation image cohort remain separate gates"
-  ]
+  ],
+  "archive_notice": "Historical observation with anonymized third-party identifiers; not a build input or acceptance of the revised public developer edition"
 }

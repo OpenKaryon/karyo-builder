@@ -1,5 +1,11 @@
 # Installed schema4 forwarding journal and private DNS GUI lifetime
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate owns physical forwarding across controller restart and joins it to the
 observed GUI/DNS lifecycle. This historical layer gate precedes the later explicit setup/public startup
 acceptance in VALIDATION_PROFILE_PUBLIC_RUNTIME.md. The whole migration remains
@@ -138,3 +144,5 @@ closing startup replay, primary Home host-network restart and missing greeter
 creation; actual external_provider/PKCE, catalogs, family clipboard and remaining Wine/macOS/
 VMware integration. These tests do not claim a real authenticated VPN deployment
 or universal physical GPU/Wi-Fi/camera/microphone support.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

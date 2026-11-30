@@ -2,6 +2,12 @@
 
 > Context names in this report are synthetic QA labels; they do not specify an edition or user application preset.
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This checkpoint covers the optional desktop-worker producer at DE revision
 `3998870ab7ca5d9097e1a16ab24f9b6cefeff6cc`. Builder exports repository HEAD
 through its existing package-set pipeline. No provider-specific build path is
@@ -179,3 +185,5 @@ VMware host clipboard, drag-and-drop, privileged device handoff and display
 acceptance retain the limits recorded in `VALIDATION_VMWARE_NATIVE.md`.
 No user VM, physical laptop, distro image or frozen compatibility engine was
 changed for this checkpoint.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

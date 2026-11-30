@@ -1,5 +1,11 @@
 # Installed main-login acceptance
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This checkpoint advances beyond the inactive PAM-library check in
 [the earlier report](VALIDATION_MAIN_ENTRY.md). It tests installed profile
 packages with actual LightDM and an existing standalone Karyo desktop baseline
@@ -89,3 +95,5 @@ not establish simultaneous real Home/Work VPNs, private network-service/socket
 views, upstream WireGuard/OpenVPN/external_provider worker lifetimes or IPv6. Those remain
 required before the requested network-isolation objective is complete. No VPN
 client or server runs in this main-login gate.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

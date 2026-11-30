@@ -1,5 +1,11 @@
 # Installed owned profile network primitive
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Accepted native runtime source: b56892acd35ff3ac089193aa3f0190262527f32b.
 This gate is the namespace/veth kernel resource layer, not complete profile networking.
 
@@ -91,3 +97,5 @@ startup is claimed. A later runtime package must supply native dependencies and
 consume this primitive; installing profile-accounts alone enables none of them.
 The host network is deliberately unchanged. Forge, donor and owner systems are
 untouched. All commits remain local and nothing is pushed.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

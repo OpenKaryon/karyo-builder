@@ -1,5 +1,11 @@
 # Optional application role visibility: installed acceptance
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate moves the generic Home/Work launcher and autostart mechanism out of
 edition-level configuration. It does not migrate personal or
 corporate configuration. Forge remains independently owned; its desktop ID in
@@ -122,8 +128,10 @@ The first role gate preserved the original Home GUI and used its installed
 ordinary helper and native resolver in a fresh probe process. A subsequent
 actual cold LightDM Home gate now also passes role startup and policy removal
 on both bases; see [VALIDATION_COLD_HOME_ROLES.md](VALIDATION_COLD_HOME_ROLES.md).
-The Work graphical session and native autostart in this first gate were genuinely cold. Actual Bitwarden/example_client/
+The Work graphical session and native autostart in this first gate were genuinely cold. Actual Bitwarden/external_provider/
 ExternalProvider GUI acceptance and real Home tunnel interference are not claimed by
 safe marker fixtures. The earlier real Work external_provider PKCE gate remains valid,
 but was not rerun as part of this role-only gate. Further VPN/clipboard/runtime
 integrations and the full migration plan remain active. No push occurred.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

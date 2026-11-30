@@ -1,5 +1,11 @@
 # Installed offline user-manager scope
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Accepted runtime source: db70d67b279d6c86d03a411a4e2f73d7719e05b7.
 Published final fixed-host probe: Karyo DE 2ceb297ca97e6a35d850dde5da45ea9bfee8ca1f.
 This accepts the native PAM/user-manager scope, not a complete graphical starter.
@@ -120,3 +126,5 @@ The native model follows upstream
 [systemd execution/PAM documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.exec.html).
 Implementation and opt-in QA code are own GPL-3.0-or-later; no prototype unchecked
 PAMName/TTYVHangup/session-name deletion workflow is copied.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

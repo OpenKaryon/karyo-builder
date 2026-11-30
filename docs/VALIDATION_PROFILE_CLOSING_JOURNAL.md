@@ -1,5 +1,11 @@
 # Installed offline graphical and manager closing reconciliation
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This accepts interrupted teardown after the recorded native owners have already
 exited. Active interrupted close, automatic logout/crash return and the complete
 public profile runtime remain unfinished. No push or changes to owner machines,
@@ -97,3 +103,5 @@ Internet/VPN routing or physical GPU/Wi-Fi/camera/microphone support.
 
 
 The later observed-lifetime gate in VALIDATION_PROFILE_SUPERVISION.md accepts normal logout/crash and Home return by the actual polling host, with no client traffic driving cleanup. These offline closing probes pass again on ac3beda. Already-dead startup replay and complete public runtime remain open.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

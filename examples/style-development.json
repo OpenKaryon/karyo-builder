@@ -5,13 +5,13 @@
   },
   "package": {
     "name": "karyo-style-dev",
-    "version": "0.1.0-1",
+    "version": "0.1.0-2",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Karyo Qt style development files",
     "section": "libdevel",
     "depends": [
-      "karyo-widgets-dev (= 0.1.0-1)"
+      "karyo-widgets-dev (= 0.1.0-2)"
     ]
   },
   "build": {

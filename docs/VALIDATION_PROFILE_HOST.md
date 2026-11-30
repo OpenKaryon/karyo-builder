@@ -1,5 +1,11 @@
 # Native root host profile transport
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate accepts only the optional host transport and native peer identity.
 The complete profile runtime and overall migration remain unfinished. All
 commits and evidence are local; there is no push or owner-machine update.
@@ -110,3 +116,5 @@ remain open. Forge, distribution images, donor and owner machines are untouched.
 Later network journal/startup ownership has a distinct accepted gate in
 VALIDATION_PROFILE_JOURNAL.md. It supersedes the initial absence of a journal for
 the network layer only, without claiming the remaining complete resource graph.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

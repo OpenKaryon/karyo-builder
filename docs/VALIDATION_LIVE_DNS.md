@@ -1,5 +1,11 @@
 # Live physical DNS and bounded startup
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 DE revision `5122590f44e7df093ce5389239541141165b1662` supplies the profile
 0.1.1 runtime. The earlier startup deadline correction is included. This
 checkpoint covers DNS-only physical changes; address/gateway replacement and
@@ -92,3 +98,5 @@ external provider context/lifetime integration, joined current-source profile
 and privilege-prompt/chooser acceptance, and real VMware host-channel/display
 scenarios. Distribution images and Forge are outside this stage. Wine and
 Darling remain unchanged and are not used as additional completion gates.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

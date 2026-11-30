@@ -1,5 +1,11 @@
 # Owned private resolver service acceptance
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Accepted product source: b08ce4daa22f036bc294c8f1a0cb952041b4b38e.
 Published final installed probe: Karyo DE 3912203.
 This is a DNS controller gate, not complete session supervision.
@@ -92,3 +98,5 @@ external_provider process/socket/authentication, user-manager mounts, stopped-pr
 launch/owned teardown, persistent supervision/recovery, forwarding activation and
 physical-change reconciliation remain separate required work. See
 VALIDATION_PROFILE_DNS.md for resolver discovery/backend limitations.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

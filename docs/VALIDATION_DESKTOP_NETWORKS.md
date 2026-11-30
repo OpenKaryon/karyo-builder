@@ -1,5 +1,11 @@
 # Per-desktop network preparation checkpoint
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The new implementation target gives every managed desktop, including the main
 account, its own network, DNS and network-service environment. Upstream VPN
 executables remain unchanged; owned launch adapters are the primary path and a
@@ -56,3 +62,5 @@ including reconnect, exit routing, browser/GUI operation and profile retirement.
 
 No actual VPN is started by this fixture. Source packet success does not imply
 installed-package, graphical-session, upstream-client or arbitrary-VPN support.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

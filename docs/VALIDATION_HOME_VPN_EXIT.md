@@ -1,5 +1,11 @@
 # Public Work exit routing with a simultaneous Home VPN
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Both native QA guests pass cold public Work startup, ordinary exit-node selection
 and reciprocal routed packet exchange alongside their real Home WireGuard VPNs.
 This extends [Home reconnect acceptance](VALIDATION_HOME_VPN_RECONNECT.md), without
@@ -71,3 +77,5 @@ scenario: earlier ordinary DNS/HTTPS acceptance ran before selecting this route.
 External ExternalProvider broker/firewall interoperability, physical DHCP/DNS/networkd,
 and onward external_provider GUI/tray acceptance also remain open. A kernel WireGuard QA
 fixture does not substitute for the external ExternalProvider application.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

@@ -1,5 +1,11 @@
 # Carrier replacement source and package checkpoint
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 DE revision `c8a572bb03aa307063185dc0c8e7d0892da586ee` implements journaled
 replacement of the physical address, gateway and interface for a live private
 profile. It retains the namespace, resolver processes, table/chain identities
@@ -73,3 +79,5 @@ Remaining work includes that native packet gate, the generic external-provider
 context/lifetime API and real-client boundary, VMware host payload/display
 scenarios, and final joined current-source graphical acceptance. Distribution
 images, Forge, Wine and Darling are outside the current work.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

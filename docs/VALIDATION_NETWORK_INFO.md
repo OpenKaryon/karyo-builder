@@ -1,5 +1,11 @@
 # Captured network inspection checkpoint
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 DE revision `9abeb50648b6f57bd5156c290a0d9f971d3a2487` adds the fixed read-only
 `desktop-network-info` helper to the optional accounts payload. It uses the
 existing current desktop peer, ownership lock and captured service graph. The
@@ -51,3 +57,5 @@ VMs. Native changed-carrier packet acceptance remains pending the user's choice
 of the existing dedicated QA guests with exact restoration or full disposable
 clones. The stopped nested-systemd bring-up is not retried. Wine, Darling,
 distribution sources and ISO outputs are unchanged.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

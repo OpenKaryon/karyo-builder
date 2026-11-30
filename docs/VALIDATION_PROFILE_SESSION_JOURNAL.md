@@ -1,5 +1,11 @@
 # Installed living graphical session journal reattachment
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate preserves a living isolated desktop across controller restart. The
 complete public profile runtime and overall migration remain unfinished. All
 commits are local, with no push or changes to owner machines, Forge or the donor.
@@ -97,3 +103,5 @@ assembly and Forge remain owned by their separate products.
 
 
 The later preparation-recovery gate in VALIDATION_PROFILE_PREPARED_JOURNAL.md reruns these living editor/lock scenarios on bcff209 packages. Original a173b1e logs are retained with before-prepared prefixes; closing/logout supervision remains open.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

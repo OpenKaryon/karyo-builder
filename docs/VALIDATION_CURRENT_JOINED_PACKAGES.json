@@ -592,5 +592,6 @@
         }
       ]
     }
-  }
+  },
+  "archive_notice": "Historical observation with anonymized third-party identifiers; not a build input or acceptance of the revised public developer edition"
 }

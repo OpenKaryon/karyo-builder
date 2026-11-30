@@ -1,5 +1,11 @@
 # Installed observed logout and compositor crash supervision
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate adds normal long-lived supervision of an already observed profile. It
 does not complete replay of a compositor already dead at host startup, public
 stopped-profile allocation or the whole migration. No push, owner-machine, Forge
@@ -104,3 +110,5 @@ microphone support are not inferred from this disposable-VM lifecycle check.
 
 
 The later schema4 gate VALIDATION_PROFILE_FORWARDING_JOURNAL.md joins observed GUI supervision to owned NAT and private DNS/NSS under a synthetic blocking Home policy. This no-NAT supervision probe also passes again on b3e832e. Public allocation/setup and already-dead startup replay remain open.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

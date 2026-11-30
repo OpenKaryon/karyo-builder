@@ -1,5 +1,11 @@
 # Ordinary DNS and HTTPS with selected Work exits and live Home VPNs
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The follow-up native gate now also passes ordinary Work DNS and TLS HTTPS while
 each reciprocal exit route is selected. This closes that explicit limit in the
 earlier [public exit packet gate](VALIDATION_HOME_VPN_EXIT.md); the earlier packet
@@ -47,3 +53,5 @@ These fresh in-Work DNS/TLS checks execute while the exit is selected; they do
 not export or compare the host's public address, and are not a separate physical
 DNS packet privacy trace. External ExternalProvider broker/firewall interoperability,
 physical DHCP/DNS/networkd and external_provider GUI/tray still need their own acceptance.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

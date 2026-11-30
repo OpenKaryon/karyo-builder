@@ -1,5 +1,11 @@
 # Installed controlled graphical profiles
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Accepted runtime source: f2edff367c64b949575f0e792ea0bdc452890aa2.
 Published fixed-host probe: Karyo DE b0bf3e1df0ff01c2401b06c2ac88cb2f1d6b3ca0.
 Probe SHA256: 656a575f8940b09638b56f072f8db48cf239fb5f458b5b384058b946b1a86f9f.
@@ -155,3 +161,5 @@ dependency/sysctl activation and physical-change reconciliation still need
 integration. Actual private external_provider daemon/state/socket/auth callback/browser,
 profile catalog overlays, family clipboard, remaining Win32/macOS and VMware/
 Wine integrations remain open. This does not change distribution recipes or Forge.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

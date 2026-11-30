@@ -1,5 +1,11 @@
 # Installed acknowledged profile preparation recovery
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This extends the living GUI gate with offline preparation reconciliation. It does
 not complete graphical closing/logout supervision or the overall migration. No
 push, owner-machine changes, Forge changes or donor modifications are performed.
@@ -88,3 +94,5 @@ claim is inferred from this disposable-VM preparation gate.
 
 
 The later offline close gate in VALIDATION_PROFILE_CLOSING_JOURNAL.md accepts partial policy unlink/removal and completed graphical receipts. The prepared, living-editor/lock and legacy probes pass again on its 4a58468 runtime. Active closing/logout supervision still remains open.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

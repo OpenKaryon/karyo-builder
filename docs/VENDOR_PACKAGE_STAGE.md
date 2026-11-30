@@ -1,5 +1,11 @@
 # Data-only vendor package stage
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 `vendor-package` creates an optional native DEB from an explicit selection of
 checksummed third-party DEB files and separate license resources. It never runs
 upstream install/remove scripts and never copies their control metadata, service

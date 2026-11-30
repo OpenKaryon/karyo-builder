@@ -1,5 +1,11 @@
 # Live physical-route metric acceptance
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 DE `d5bffcb` fixes a false reconciliation requirement for an already-owned
 forwarding lease. A host route's metric ranks candidate physical paths; it does
 not appear in the pinned private route plan. Live verification now compares the
@@ -83,3 +89,5 @@ disconnect and physical DNS-source updates still require their own lifecycle
 implementation and tests. External ExternalProvider broker/firewall integration and
 external_provider GUI/tray remain separate requirements. This does not complete the full
 DE migration or imply acceptance of untested network transitions.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

@@ -1,5 +1,11 @@
 # Installed private DNS journal reattachment and recovery
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate extends ownership to the private DNS layer and observers. Full live
 user-manager/GUI/forwarding/VPN supervision and the overall migration remain
 unfinished. All commits are local; no owner machine or Forge is modified.
@@ -128,3 +134,5 @@ Internet/VPN forwarding or recovery of a live complete graphical profile.
 The later living manager/GUI gate is recorded separately in
 VALIDATION_PROFILE_SESSION_JOURNAL.md, including preserved unsaved editor content.
 It does not complete interrupted session cleanup or public runtime integration.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

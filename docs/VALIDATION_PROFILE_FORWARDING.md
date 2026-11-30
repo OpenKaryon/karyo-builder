@@ -1,5 +1,11 @@
 # Installed physical profile forwarding
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Accepted native runtime source: 088d33339f616357f49eba38c43179ca612217d2.
 This is the physical IPv4 forwarding library gate, not the complete profile runtime.
 
@@ -142,3 +148,5 @@ Primary interface references: [ip-rule](https://man7.org/linux/man-pages/man8/ip
 [Linux IP sysctls](https://docs.kernel.org/networking/ip-sysctl.html) and upstream
 [Linux v6.12 fib_frontend.c](https://kernel.googlesource.com/pub/scm/linux/kernel/git/torvalds/linux/+/v6.12/net/ipv4/fib_frontend.c).
 The kernel source is read only for interface behavior; no implementation is copied.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

@@ -1,5 +1,11 @@
 # Installed profile ownership journal and network recovery
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 This gate adds persistent ownership across controller requests/crashes for the
 first network resource layer. It does not declare the full profile graph,
 public stopped-profile startup or overall migration complete. No push is made.
@@ -120,3 +126,5 @@ ownership; durable account/configuration data remains in the existing /etc layer
 Later schema-2 private DNS ownership has its own accepted installed gate in
 VALIDATION_PROFILE_DNS_JOURNAL.md. It extends the network-only schema without
 claiming complete live graphical/VPN recovery.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

@@ -1,5 +1,11 @@
 # Live Home VPN replacement with connected Work
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The installed public Work runtime passes two complete Home tunnel disconnect/
 reconnect cycles on each native QA guest. This extends the simultaneous-tunnel
 packet gate in [VALIDATION_REAL_HOME_VPN.md](VALIDATION_REAL_HOME_VPN.md).
@@ -84,3 +90,5 @@ routing, physical DHCP/DNS replacement, onward external_provider GUI/tray and re
 VMware/macOS/final joined-head gates still require acceptance. No new screenshot
 or user-machine evidence is claimed. No push, Forge/donor/distro modification,
 working Karyo VM or Acer operation was performed.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

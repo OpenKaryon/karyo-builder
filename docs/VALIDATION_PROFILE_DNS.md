@@ -1,5 +1,11 @@
 # Installed private profile DNS
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Accepted runtime source: 8b091285853dea695af7157dbe9ed3c3106c7518.
 This accepts the private DNS library, not a complete enabled profile supervisor.
 
@@ -114,3 +120,5 @@ setup, physical-change reconciliation/persistence and actual external_provider
 daemon/config/socket/authentication/GUI remain required. Arbitrary global
 resolver symlink destinations need controller policy and tests beyond these
 two canonical aliases. The fixture is not an authenticated Home/Work VPN test.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

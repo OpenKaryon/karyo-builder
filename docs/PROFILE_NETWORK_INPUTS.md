@@ -1,5 +1,11 @@
 # Distribution inputs for isolated desktop networking
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The opt-in `examples/profile-runtime.json` recipe declares the unchanged
 distribution NetworkManager, its graphical connection editor and OpenVPN plugin,
 and WireGuard tools. They are runtime inputs, not bundled client forks. The

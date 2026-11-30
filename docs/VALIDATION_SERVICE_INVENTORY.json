@@ -258,5 +258,6 @@
       "debian_policy_installed_upgrade": "not-run; original inventory cohort and new policy staging are separate gates"
     }
   },
-  "new_ISO": "not-built"
+  "new_ISO": "not-built",
+  "archive_notice": "Historical observation with anonymized third-party identifiers; not a build input or acceptance of the revised public developer edition"
 }

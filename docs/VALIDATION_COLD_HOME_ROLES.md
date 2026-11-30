@@ -1,5 +1,11 @@
 # Cold Home role lifecycle through LightDM
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 The previously accepted application role gate preserved the original Home GUI
 and used an ordinary installed helper/resolver probe for Home. This subsequent
 gate closes the fresh graphical Home startup boundary on both Debian 13 and
@@ -101,3 +107,5 @@ full migration. No push occurred.
 Subsequent generic real Home WireGuard plus public Work external_provider peer/DNS/packet
 acceptance passes both bases; see VALIDATION_REAL_HOME_VPN.md for exact scope and
 remaining external client, exit-node and reconnect boundaries.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.

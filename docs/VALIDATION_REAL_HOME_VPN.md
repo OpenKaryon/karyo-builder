@@ -1,5 +1,11 @@
 # Real Home WireGuard alongside public Work external_provider
 
+> Archived integration notes: third-party names and identifiers have been
+> anonymized. These placeholders are not installable package names, commands
+> or a supported adapter contract. Current generic integration uses private
+> NetworkManager and registered desktop workers.
+
+
 Live Home disconnect/reconnect is accepted separately by the later
 [installed lifecycle gate](VALIDATION_HOME_VPN_RECONNECT.md). The limits below
 retain the scope of this earlier simultaneous-tunnel gate.
@@ -140,3 +146,5 @@ VPN disconnect/reconnect while Work remains active, simultaneous Work exit nodes
 physical DHCP/DNS changes, onward external_provider GUI/tray, family clipboard and the
 remaining Wine/macOS/VMware integrations. Full goal remains active. No push,
 Forge change, personal VM or Acer operation occurred.
+
+Historical third-party observations are anonymized. They do not qualify a new public provider adapter or the revised developer edition.
