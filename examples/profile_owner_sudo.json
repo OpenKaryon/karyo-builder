@@ -11,7 +11,7 @@
     "description": "Optional owner-password authentication for Karyo workspace sudo",
     "section": "admin",
     "depends": [
-      "karyo-profile-accounts (>= 0.1.3-7)",
+      "karyo-profile-accounts (>= 0.1.3-8)",
       "sudo",
       "libpam0g",
       "python3",

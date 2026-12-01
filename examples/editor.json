@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-editor",
-    "version": "0.1.0-2",
+    "version": "0.1.0-3",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Karyo text editor with recovery and syntax highlighting",

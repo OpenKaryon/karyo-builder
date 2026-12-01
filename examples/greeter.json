@@ -5,14 +5,14 @@
   },
   "package": {
     "name": "karyo-greeter",
-    "version": "0.1.0-2",
+    "version": "0.1.0-3",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Optional Karyo greetd Wayland frontend",
     "section": "x11",
     "depends": [
       "qt6-wayland",
-      "karyo-fonts (= 0.1.0-2)"
+      "karyo-fonts (= 0.1.0-3)"
     ]
   },
   "build": {

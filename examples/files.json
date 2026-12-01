@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-files",
-    "version": "0.1.0-2",
+    "version": "0.1.0-3",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Karyo file manager and FileManager1 service",
@@ -13,7 +13,7 @@
     "depends": [
       "qt6-wayland",
       "qt6-svg-plugins",
-      "karyo-archive (= 0.1.0-2)",
+      "karyo-archive (= 0.1.0-3)",
       "udisks2",
       "libarchive-tools",
       "xdg-utils"
