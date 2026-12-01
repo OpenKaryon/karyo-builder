@@ -1,0 +1,33 @@
+{
+  "schema": 1,
+  "source": {
+    "path": "../../karyo-de"
+  },
+  "package": {
+    "name": "karyo-profile-owner-sudo",
+    "version": "0.1.0-1",
+    "architecture": "amd64",
+    "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
+    "description": "Optional owner-password authentication for Karyo workspace sudo",
+    "section": "admin",
+    "depends": [
+      "karyo-profile-accounts (>= 0.1.3-7)",
+      "sudo",
+      "libpam0g",
+      "python3",
+      "libc6",
+      "libgcc-s1",
+      "libstdc++6"
+    ],
+    "maintainer_scripts": {
+      "prerm": "profiles/owner_sudo/prerm"
+    }
+  },
+  "build": {
+    "directory": "profiles/owner_sudo",
+    "component": "profile-owner-sudo-runtime",
+    "targets": [
+      "pam_karyo_owner"
+    ]
+  }
+}
