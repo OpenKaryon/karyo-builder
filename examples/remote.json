@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "source": {
+    "path": "../../karyo-de"
+  },
+  "package": {
+    "name": "karyo-remote",
+    "version": "0.1.0-1",
+    "architecture": "amd64",
+    "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
+    "description": "Karyo VNC remote desktop viewer",
+    "section": "x11",
+    "depends": [
+      "qt6-wayland",
+      "qt6-svg-plugins",
+      "ca-certificates",
+      "libvncclient1 (>= 0.9.15)"
+    ]
+  },
+  "build": {
+    "directory": ".",
+    "component": "remote-runtime",
+    "targets": ["karyo-remote"]
+  }
+}

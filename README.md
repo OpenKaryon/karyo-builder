@@ -60,6 +60,11 @@ It disables CMake test targets and records `ctest: not-run`, `ctest_scope: none`
 Native archive, dependency and package checks still run. This result supplies
 no functional-test evidence and cannot be combined with `--test-regex`.
 
+`examples/remote.json` packages the VNC viewer using the distribution's
+LibVNCClient. Its explicit application target is built with `--build-only`;
+native RFB and temporary-desktop acceptance runs separately with the matching
+compositor. See [remote desktop validation](docs/VALIDATION_REMOTE_DESKTOP.md).
+
 Own executable code is GPL-3.0-or-later. Working prototype code is reused after
 review and adapted to the product boundaries described in CONTRIBUTING.md.
 

@@ -17,7 +17,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Native application libraries (no private SDK or bundled QTermWidget).
 RUN apt-get update && apt-get install -y --no-install-recommends \
-    libqtermwidget6-2-dev qt6-multimedia-dev qt6-pdf-dev libarchive-dev \
+    libqtermwidget6-2-dev qt6-multimedia-dev qt6-pdf-dev libarchive-dev libvncserver-dev \
     && rm -rf /var/lib/apt/lists/*
 
 # QTermWidget's exported CMake target references the utf8proc linker file.

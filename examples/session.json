@@ -5,13 +5,13 @@
   },
   "package": {
     "name": "karyo-session",
-    "version": "0.1.0-4",
+    "version": "0.1.0-5",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Standalone Karyo desktop session",
     "section": "x11",
     "depends": [
-      "karyo-shell (= 0.1.0-3)",
+      "karyo-shell (= 0.1.0-4)",
       "karyo-lock (= 0.1.0-3)",
       "karyo-session-entry (= 0.1.0-4)",
       "xdg-desktop-portal",
