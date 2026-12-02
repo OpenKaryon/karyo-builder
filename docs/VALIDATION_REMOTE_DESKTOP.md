@@ -55,3 +55,28 @@ RFB and mode-transition scenarios belong to the separate source-native gates,
 not the build-only manifest. They do not establish Tailscale admission, VPN/DNS
 isolation, a new installed ISO or archive publication. All artifacts remain
 local at this checkpoint.
+
+
+## Workspace service package cohort
+
+The optional stock-service implementation is carried by `karyo-profile-accounts`
+0.1.3-9. Its exact dependents advance together: clipboard/password-sync 0.1.3-9,
+host/session/LightDM/networkd 0.1.3-10 and runtime 0.1.3-12. Existing owner-sudo's
+minimum account dependency remains satisfied; its unchanged payload is not
+rebuilt under an unchanged version. The login PAM module and session-entry
+binary are unchanged.
+
+One immutable DE source revision produces all eight native archives on each
+base with `--build-only`; manifests retain that explicit CTest scope. Separate
+functional models pass on both Python bases. Disposable native guests exercise
+two no-login stock daemons, ordinary operator selection, captured journal
+restoration and daemon crash/reopen without changing the neighbor's direct
+DNS/TCP/UDP. A real-PAM fixture also passes the normal application scope,
+production helper/dispatcher, polkit self-authentication and session teardown.
+These observations do not establish tailnet admission or encrypted VPN traffic.
+
+A separate runtime-container gate installs/removes the actual accounts archive
+on each base and checks its installed stock alias, fixed helper, polkit policy
+and Python modules. Exact dependency closure for the remaining seven archives
+is inspected as a cohort; that metadata check is not a new installed-image
+acceptance claim. The packages are local and unpublished.
