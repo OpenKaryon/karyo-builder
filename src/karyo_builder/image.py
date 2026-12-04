@@ -18,6 +18,7 @@ from .image_inputs import resolved_inputs
 from .image_packages import package_plan
 from .image_size import image_size_report
 from .repository import file_inventory
+from .private_overlay import capture_private_overlay, merge_private_overlay, protect_private_artifacts
 
 
 def native_environment():
@@ -103,6 +104,7 @@ def live_build_arguments(recipe):
 
 def build_image(args):
     environment = native_environment()
+    private_overlay = getattr(args, 'private_overlay', None)
     raw = Path(args.recipe).read_bytes()
     recipe = parse_image_recipe(raw)
     output, work_root = Path(args.output).resolve(), Path(args.work_root).resolve()
@@ -118,7 +120,7 @@ def build_image(args):
     job = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
     work = work_root / ('karyo-image-' + job)
     result = output / ('.partial-image-' + job)
-    work.mkdir(); result.mkdir()
+    work.mkdir(mode=0o700); result.mkdir(mode=0o700 if private_overlay else 0o755)
     try:
         captured = work / 'inputs'
         captured.mkdir()
@@ -128,6 +130,10 @@ def build_image(args):
             raise ValueError('Release images require an explicitly selected installation-media archive validity policy')
         config, source_record = capture_configuration(source, args.revision,
             recipe['configuration_directory'], captured / 'configuration')
+        private_record = None
+        if private_overlay:
+            private_record = capture_private_overlay(private_overlay, captured / 'private-overlay')
+            merge_private_overlay(captured / 'private-overlay', config)
         (captured / 'image-recipe.json').write_bytes(raw)
         (captured / 'repository-manifest.json').write_bytes(repository_raw)
         plan = package_plan(recipe)
@@ -191,7 +197,7 @@ def build_image(args):
         inspection = report.stdout + report.stderr
         if 'BIOS' not in inspection or 'UEFI' not in inspection:
             raise RuntimeError('Hybrid image is missing BIOS or UEFI El Torito entries')
-        artifact = result / image_filename(recipe)
+        artifact = result / (('PRIVATE-' if private_overlay else '') + image_filename(recipe))
         shutil.copyfile(iso, artifact)
         for path in sorted(build.glob('live-image-amd64*')):
             if path.is_file() and path != iso:
@@ -216,11 +222,17 @@ def build_image(args):
             'artifact': {'file': artifact.name, 'bytes': artifact.stat().st_size, 'sha256': sha256(artifact)},
             'validation': {'boot_catalog': 'bios-and-uefi-present', 'actual_boot': 'not-run',
                            'installation': 'not-run', 'secure_boot': 'not-run'}}
+        if private_record:
+            manifest['private_overlay'] = private_record
         (result / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
         inventory = file_inventory(result)
         (result / 'SHA256SUMS').write_text('\n'.join(f"{p['sha256']}  {p['file']}" for p in inventory) + '\n')
+        if private_overlay:
+            protect_private_artifacts(result)
         result.rename(output / ('karyo-image-' + job))
     except BaseException:
+        if private_overlay:
+            protect_private_artifacts(result)
         result.rename(output / ('.failed-image-' + job))
         print('Image build failed; workspace and possible mounts retained for native review: ' + str(work), file=sys.stderr)
         raise

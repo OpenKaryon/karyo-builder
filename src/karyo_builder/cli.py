@@ -219,6 +219,7 @@ def main():
     image_build.add_argument("recipe")
     image_build.add_argument("--configuration", required=True, help="Local Git configuration checkout")
     image_build.add_argument("--revision", default="HEAD")
+    image_build.add_argument("--private-overlay", help="Explicit confidential live-build overlay outside Git; produces private-only artifacts")
     image_build.add_argument("--repository", required=True, help="Signed Builder repository snapshot")
     image_build.add_argument("--repository-manifest-sha256", required=True)
     image_build.add_argument("--work-root", required=True, help="Separate native filesystem for retained live-build work")

@@ -1,5 +1,9 @@
 # Native image stage
 
+Optional additional configuration is described in
+[configuration overlays](CONFIGURATION_OVERLAYS.md). The default uses only
+the selected committed configuration.
+
 The initial image command requires root inside a separately provisioned Debian
 13 amd64 VM. It uses that guest kernel for live-build mounts and chroots. It
 rejects a container and records virtualization, kernel and native tool packages.
