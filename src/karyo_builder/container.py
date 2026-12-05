@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import shlex
+import shutil
 import re
 import stat
 import subprocess
@@ -157,8 +158,10 @@ def main():
         if architecture != recipe["package"]["architecture"]:
             raise RuntimeError("Package and container architectures differ")
         run(["dpkg", "--validate-version", recipe["package"]["version"]])
-    source = (Path("/source") / recipes[0]["build"]["directory"]).resolve()
-    if not source.is_relative_to("/source") or not (source / "CMakeLists.txt").is_file():
+    staged_source = Path("/tmp/package-source")
+    shutil.copytree("/source", staged_source, symlinks=True)
+    source = (staged_source / recipes[0]["build"]["directory"]).resolve()
+    if not source.is_relative_to(staged_source) or not (source / "CMakeLists.txt").is_file():
         raise ValueError("The selected build directory has no CMakeLists.txt")
     Path("/tmp/home").mkdir()
     build = Path("/tmp/build")
@@ -190,7 +193,7 @@ def main():
     owners = {}
     for recipe in recipes:
         output = Path("/output") / recipe["package"]["name"] if batch else Path("/output")
-        build_package(recipe, Path("/source"), build, output, architecture, owners)
+        build_package(recipe, staged_source, build, output, architecture, owners)
     inventory = subprocess.check_output(
         ["dpkg-query", "-W", "-f", "${binary:Package}=${Version}\n"], text=True)
     Path("/output/environment.json").write_text(
