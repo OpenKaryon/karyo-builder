@@ -17,7 +17,7 @@
       "wireplumber",
       "network-manager",
       "bluez",
-      "karyo-software (= 0.1.0-3)",
+      "karyo-software (= 0.1.0-4)",
       "xdg-utils"
     ]
   },

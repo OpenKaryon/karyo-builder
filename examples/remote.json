@@ -20,6 +20,8 @@
   "build": {
     "directory": ".",
     "component": "remote-runtime",
-    "targets": ["karyo-remote"]
+    "targets": [
+      "karyo-remote"
+    ]
   }
 }
