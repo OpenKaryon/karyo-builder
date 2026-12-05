@@ -5,14 +5,14 @@
   },
   "package": {
     "name": "karyo-profile-session",
-    "version": "0.1.3-10",
+    "version": "0.1.3-11",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Optional Karyo controlled desktop PAM and entry",
     "section": "x11",
     "depends": [
-      "karyo-profile-accounts (= 0.1.3-9)",
-      "karyo-session-entry (= 0.1.0-4)",
+      "karyo-profile-accounts (= 0.1.3-10)",
+      "karyo-session-entry (= 0.1.0-5)",
       "util-linux",
       "libpam-systemd"
     ]
