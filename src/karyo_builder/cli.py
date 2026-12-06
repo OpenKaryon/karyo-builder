@@ -5,6 +5,7 @@ from datetime import datetime, timezone
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path, PurePosixPath
 import shutil
 import subprocess
@@ -198,6 +199,11 @@ def package(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     subcommands = parser.add_subparsers(dest="stage", required=True)
+    for operation in ("validate", "plan"):
+        configuration = subcommands.add_parser(operation, help="Validate or inspect one declarative distribution YAML")
+        configuration.add_argument("configuration")
+        if operation == "plan":
+            configuration.add_argument("--output", help="Optional new private JSON plan file; file data is redacted")
     for name, help_text in (("package", "Build one package from source HEAD"),
                             ("package-set", "Build/test one source revision and package several components")):
         build = subcommands.add_parser(name, help=help_text)
@@ -273,6 +279,21 @@ def main():
     view.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
+        if args.stage in ("validate", "plan"):
+            from .distribution_recipe import load_distribution, summary
+            value, _ = load_distribution(args.configuration)
+            if args.stage == "plan" and args.output:
+                for item in value['files']:
+                    item['value'] = {'redacted': True}
+                for row in value['repositories']:
+                    row['key'] = {'fingerprint':row['key']['fingerprint']}
+                destination = Path(args.output)
+                descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+                with os.fdopen(descriptor, 'w') as stream:
+                    json.dump({'kind':'distribution-plan','base_resolved':False,'configuration':value},stream,indent=2)
+                    stream.write('\n')
+            print(json.dumps({'status':'valid', **summary(value)}))
+            return 0
         if args.stage == "repository-fetch":
             from .apt_sources import Catalog, capture
             report = capture(args.output, Catalog.load(args.catalog, args.key_directory), cache=args.cache)
@@ -304,6 +325,9 @@ def main():
             return build_source_package(args)
         return package(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as error:
+        if args.stage in ("validate", "plan") and not isinstance(error, ValueError):
+            print('karyo-builder: distribution input or output is unavailable; check the selected local files', file=sys.stderr)
+            return 1
         detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
         print(f"karyo-builder: {detail}", file=sys.stderr)
         return 1

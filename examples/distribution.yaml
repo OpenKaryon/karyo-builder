@@ -1,0 +1,32 @@
+schema: 1
+confidential: true
+
+system:
+  name: Example distribution
+  version: "0.1.0"
+  # Replace the placeholder with the selected distribution source repository.
+  base:
+    repository: https://code.example.invalid/distribution.git
+    ref: main
+    recipe: images/standard.json
+
+packages:
+  directory: packages
+  install: [git]
+
+users:
+  - id: owner
+    account: {installer: true}
+    workspaces:
+      - id: primary
+        title: Primary
+        applications: [chromium]
+        desktops: [Main, Notes]
+      - id: research
+        title: Research
+        account: research
+        password: separate
+        home_encryption: fscrypt
+        on_leave: close
+        applications: [chromium]
+        desktops: [Main]

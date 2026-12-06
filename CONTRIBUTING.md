@@ -14,6 +14,10 @@ uses Python 3.12+ and the standard library. Add abstractions when a concrete
 caller needs them. Use isolated builds/GUI checks and native packaging tools.
 KaryoForge source is under a separate agent's ownership.
 
+The declarative distribution frontend uses PyYAML for bounded data parsing;
+its upstream MIT license remains unchanged. Keep provider declarations and
+private configuration outside the generic implementation and examples.
+
 Commits use an English subject, two substantive English paragraphs explaining
 the problem, resulting behavior and validation, and an accurate co-author
 trailer. Keep each change reviewable and complete.

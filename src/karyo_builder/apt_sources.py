@@ -48,7 +48,7 @@ class Catalog:
         for row in value['repositories']:
             if not isinstance(row, dict) or set(row) != expected:
                 raise ValueError('Unsupported APT repository declaration')
-            if not isinstance(row['uri'], str):
+            if not isinstance(row['uri'], str) or any(c.isspace() or ord(c)<32 for c in row['uri']):
                 raise ValueError('APT repository URI must be text')
             endpoint = urlsplit(row['uri'])
             if (endpoint.scheme != 'https' or not endpoint.hostname or endpoint.username
