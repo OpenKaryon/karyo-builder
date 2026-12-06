@@ -72,7 +72,11 @@ class DistributionCompilerTest(unittest.TestCase):
             command('git', '-C', str(source), '-c', 'user.name=Example Fixture', '-c', 'user.email=fixture@example.invalid',
                     'commit', '-m', 'Advance fixture\n\nCo-Authored-By: Codex <noreply@openai.com>')
             output = root / 'prepared'
-            result = prepare_distribution(configuration, fetched, sha256(fetched / 'capture.json'), output, secrets_path=secrets)
+            previous_umask = os.umask(0o077)
+            try:
+                result = prepare_distribution(configuration, fetched, sha256(fetched / 'capture.json'), output, secrets_path=secrets)
+            finally:
+                os.umask(previous_umask)
             self.assertEqual(result['image_build'], 'not-run')
             self.assertEqual(json.loads((output / 'build.json').read_bytes())['revision'], original_revision)
             image = json.loads((output / 'image.json').read_bytes())
@@ -83,6 +87,10 @@ class DistributionCompilerTest(unittest.TestCase):
             self.assertNotIn('secret', (plan / 'plan.json').read_text())
             self.assertFalse(any(b'SYNTHETIC_IGNORED' in path.read_bytes() for path in output.rglob('*') if path.is_file()))
             self.assertEqual(output.stat().st_mode & 0o777, 0o700)
+            for path in ('overlay/includes.chroot', 'overlay/includes.chroot/etc', 'overlay/includes.chroot/etc/karyo-linux'):
+                self.assertEqual((output / path).stat().st_mode & 0o777, 0o755)
+            self.assertEqual(plan.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((plan / 'payload').stat().st_mode & 0o777, 0o700)
             self.assertEqual((plan / 'payload/file-0').stat().st_mode & 0o777, 0o600)
 
     def test_changed_configuration_or_package_requires_fresh_capture(self):

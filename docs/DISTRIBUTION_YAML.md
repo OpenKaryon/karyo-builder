@@ -34,6 +34,11 @@ configuration data. Fetch uses an isolated APT state and the normal `_apt` sandb
 its detached staging root temporarily grants only that account traversal, removed
 before retention. Install the native `acl` tools for this confidential capture.
 
+The build workspace stays private even with a restrictive operator umask.
+Generated ordinary image directories use mode 0755, while the composition plan
+and selected payload stay below a 0700 directory with 0600 files. This prevents
+live-build from making shared system directories inaccessible to desktop users.
+
 Local `packages/` can contain DEBs and their complete DSC source closures. Supplied
 files become signed installation-media archive inputs in the later repository
 stage; Builder does not silently replace a base pin. Declared APT scopes capture

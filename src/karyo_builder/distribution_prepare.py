@@ -119,6 +119,13 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
     # generated from configuration or secret values.
     write(chroot / 'etc/karyo-linux/composition/system.json', encoded({
         'schema': 1, 'masked_services': value['system']['masked_services']}))
+    # A closed build workspace must not make ordinary image directories private.
+    # live-build preserves directory modes when merging includes.chroot.
+    private = chroot / 'etc/karyo-linux/composition'
+    chroot.chmod(0o755)
+    for path in chroot.rglob('*'):
+        if path.is_dir():
+            path.chmod(0o700 if path == private or path.is_relative_to(private) else 0o755)
     write(overlay / 'hooks/live/0930-karyo-composition.hook.chroot',
           b'#!/bin/sh\nset -eu\n/usr/sbin/karyo-linux-composition apply-system\n', 0o755)
     # Source refs must remain usable by the existing image exporter even after
