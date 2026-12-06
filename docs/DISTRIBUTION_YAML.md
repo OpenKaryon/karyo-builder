@@ -78,6 +78,11 @@ do not construct an ISO or claim image/installer acceptance.
 - `repositories`: caller-selected HTTPS sources with suite/components, package
   scope and one public-key input (HTTPS URL, armored text or base64 binary), full
   fingerprint, and optional hash. Installed source/keyring names can be explicit.
+  `runtime_source: managed` (the default) generates those files in the image.
+  Choose `package` only when the upstream package maintains its own update source
+  and keyring. Capture still authenticates that repository and freezes its DEBs;
+  the installed package scope preferences remain generated for both modes.
+  Verify the package's source registration and updates in the target system.
 - `users`: one person binds to the account created by the installer. Additional
   people declare distinct account names and an optional administrator role.
 - Each user's `workspaces` declares a stable ID/title, optional child account

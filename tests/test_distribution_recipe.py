@@ -13,6 +13,20 @@ def configuration():
 
 
 class DistributionRecipeTest(unittest.TestCase):
+    def test_repository_runtime_source_owner_is_explicit(self):
+        value=configuration()
+        value['repositories']=[{'id':'tools','uri':'https://packages.example.invalid/tools',
+            'suite':'stable','components':['main'],'packages':['example-tool'],
+            'key':{'url':'https://packages.example.invalid/key.asc','fingerprint':'A'*40}}]
+        row=value['repositories'][0]
+        parsed=parse_distribution(json.dumps(value).encode())
+        self.assertEqual(parsed['repositories'][0]['runtime_source'],'managed')
+        row['runtime_source']='package'
+        parsed=parse_distribution(json.dumps(value).encode())
+        self.assertEqual(parsed['repositories'][0]['runtime_source'],'package')
+        row['runtime_source']='unknown'
+        with self.assertRaises(ValueError):parse_distribution(json.dumps(value).encode())
+
     def test_workspace_hierarchy_and_protection_are_explicit(self):
         value=parse_distribution(json.dumps(configuration()).encode())
         self.assertEqual(value['users'][0]['workspaces'][1]['account'],'owner-research')

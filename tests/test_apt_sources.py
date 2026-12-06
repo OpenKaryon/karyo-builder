@@ -43,6 +43,19 @@ class AptSourcesTest(unittest.TestCase):
             package.write_bytes(b'changed')
             with self.assertRaisesRegex(ValueError,'changed'):captured_packages(output,digest,catalog)
 
+    def test_package_owned_sources_keep_scope_without_overwriting_package_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);path,row=self.fixture(root);catalog=Catalog.load(path)
+            output=root/'payload'
+            install(output,catalog,source_ids=[])
+            self.assertFalse((output/'etc/apt/sources.list.d').exists())
+            self.assertFalse((output/row['keyring'].lstrip('/')).exists())
+            prefs=(output/'etc/apt/preferences.d/karyo-vendors.pref').read_text()
+            self.assertIn('Package: example-tool',prefs)
+            self.assertIn('Pin-Priority: -1',prefs)
+            with self.assertRaisesRegex(ValueError,'captured catalog'):
+                install(output,catalog,source_ids=['undeclared'])
+
     def test_ambiguous_catalog_does_not_generate_sources(self):
         with tempfile.TemporaryDirectory() as directory:
             root=Path(directory);path,row=self.fixture(root)

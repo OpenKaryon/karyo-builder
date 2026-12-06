@@ -110,7 +110,8 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
     chroot = overlay / 'includes.chroot'
     runtime_plan(value, chroot / 'etc/karyo-linux/composition', secrets)
     if value['repositories']:
-        install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition')
+        managed = [row['id'] for row in value['repositories'] if row['runtime_source'] == 'managed']
+        install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition', source_ids=managed)
     modules = value['system']['modules']
     if modules:
         write(chroot / 'etc/modules-load.d/karyo-composition.conf', ('\n'.join(modules) + '\n').encode(), 0o644)

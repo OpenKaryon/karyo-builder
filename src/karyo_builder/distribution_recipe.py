@@ -169,7 +169,9 @@ def validate_distribution(data):
         raise ValueError('Too many distribution repositories')
     repository_ids=set();owned_packages=set()
     for row in repositories:
-        mapping(row,('id','uri','suite','components','packages','key'),('source_file','keyring'))
+        mapping(row,('id','uri','suite','components','packages','key'),('source_file','keyring','runtime_source'))
+        if row.setdefault('runtime_source','managed') not in ('managed','package'):
+            raise ValueError('Repository runtime source ownership is unsupported')
         identifier(row['id']);identifier(row['suite']);row['uri']=endpoint(row['uri'])
         if row['id'] in repository_ids:
             raise ValueError('Duplicate repository identifier')

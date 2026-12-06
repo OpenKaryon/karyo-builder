@@ -109,14 +109,20 @@ def preferences(value):
     return '\n'.join(lines) + '\n'
 
 
-def install(root, catalog, *, prefix='karyo-vendors'):
+def install(root, catalog, *, prefix='karyo-vendors', source_ids=None):
     """Generate installed payload data only, leaving build-host APT unchanged."""
     if not identifier(prefix):
         raise ValueError('Invalid APT configuration prefix')
     root = Path(root)
     value = catalog.value
+    available = {row['id'] for row in value['repositories']}
+    selected = available if source_ids is None else set(source_ids)
+    if not selected <= available:
+        raise ValueError('Installed APT sources must belong to the captured catalog')
     files = {'etc/apt/preferences.d/' + prefix + '.pref': preferences(value).encode()}
     for row in value['repositories']:
+        if row['id'] not in selected:
+            continue
         files['etc/apt/sources.list.d/' + row['source_file']] = source(row, value['architecture']).encode()
         files[row['keyring'].lstrip('/')] = catalog.keys[row['id']]
     for name, data in files.items():
