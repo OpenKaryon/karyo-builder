@@ -228,6 +228,11 @@ def main():
     repository.add_argument("recipe")
     repository.add_argument("--output", required=True)
     repository.add_argument("--image", required=True, help="Existing local Debian 13 image with reprepro")
+    fetch = subcommands.add_parser("repository-fetch", help="Capture exact packages from reviewed signed APT sources")
+    fetch.add_argument("catalog")
+    fetch.add_argument("--key-directory", help="Reviewed public-key directory; defaults to keys beside catalog")
+    fetch.add_argument("--cache", help="Optional SHA256-named package blob cache")
+    fetch.add_argument("--output", required=True)
     sign = subcommands.add_parser("repository-sign", help="Sign a verified repository using a local GnuPG context")
     sign.add_argument("snapshot")
     sign.add_argument("--output", required=True)
@@ -268,6 +273,11 @@ def main():
     view.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
+        if args.stage == "repository-fetch":
+            from .apt_sources import Catalog, capture
+            report = capture(args.output, Catalog.load(args.catalog, args.key_directory), cache=args.cache)
+            print('Authenticated APT package capture complete: ' + str(len(report['packages'])) + ' packages')
+            return 0
         if args.stage == "image":
             from .image import build_image
             return build_image(args)
