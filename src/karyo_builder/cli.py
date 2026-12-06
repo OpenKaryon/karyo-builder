@@ -204,6 +204,28 @@ def main():
         configuration.add_argument("configuration")
         if operation == "plan":
             configuration.add_argument("--output", help="Optional new private JSON plan file; file data is redacted")
+    for operation in ('fetch', 'prepare'):
+        configuration = subcommands.add_parser(operation, help='Capture or compile a declarative distribution YAML')
+        configuration.add_argument('configuration')
+        configuration.add_argument('--output', required=True, help='Fresh retained directory outside Git')
+        if operation == 'fetch':
+            configuration.add_argument('--cache', help='Optional SHA256-named package blob cache')
+            configuration.add_argument('--base-checkout', help='Explicit development source override; recorded in the lock')
+        else:
+            configuration.add_argument('--inputs', required=True, help='Completed fetch directory')
+            configuration.add_argument('--inputs-sha256', required=True, help='Reviewed SHA256 of capture.json')
+            configuration.add_argument('--secrets', help='Explicit private YAML; only referenced fields enter the payload')
+    distribution = subcommands.add_parser('build', help='Build one YAML through capture, signing and native image stages')
+    distribution.add_argument('configuration')
+    distribution.add_argument('--workspace', required=True, help='Fresh private retained job directory outside Git')
+    distribution.add_argument('--sdk-image', required=True)
+    distribution.add_argument('--gnupg-home', required=True, help='Existing external signing context')
+    distribution.add_argument('--gpg', default='gpg')
+    distribution.add_argument('--work-root', required=True, help='Separate native live-build filesystem')
+    distribution.add_argument('--output', required=True)
+    distribution.add_argument('--secrets')
+    distribution.add_argument('--cache')
+    distribution.add_argument('--base-checkout')
     for name, help_text in (("package", "Build one package from source HEAD"),
                             ("package-set", "Build/test one source revision and package several components")):
         build = subcommands.add_parser(name, help=help_text)
@@ -226,6 +248,7 @@ def main():
     image_build.add_argument("--configuration", required=True, help="Local Git configuration checkout")
     image_build.add_argument("--revision", default="HEAD")
     image_build.add_argument("--private-overlay", help="Explicit confidential live-build overlay outside Git; produces private-only artifacts")
+    image_build.add_argument('--configuration-overlay', help='Explicit nonconfidential generated configuration overlay outside Git')
     image_build.add_argument("--repository", required=True, help="Signed Builder repository snapshot")
     image_build.add_argument("--repository-manifest-sha256", required=True)
     image_build.add_argument("--work-root", required=True, help="Separate native filesystem for retained live-build work")
@@ -238,6 +261,7 @@ def main():
     fetch.add_argument("catalog")
     fetch.add_argument("--key-directory", help="Reviewed public-key directory; defaults to keys beside catalog")
     fetch.add_argument("--cache", help="Optional SHA256-named package blob cache")
+    fetch.add_argument("--confidential", action="store_true", help="Use a temporary named _apt ACL, then close the retained capture")
     fetch.add_argument("--output", required=True)
     sign = subcommands.add_parser("repository-sign", help="Sign a verified repository using a local GnuPG context")
     sign.add_argument("snapshot")
@@ -279,6 +303,21 @@ def main():
     view.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
+        if args.stage == 'build':
+            from .distribution_build import build_distribution
+            print(json.dumps(build_distribution(args)))
+            return 0
+        if args.stage == 'fetch':
+            from .distribution_inputs import fetch_distribution
+            value = fetch_distribution(args.configuration, args.output, cache=args.cache, checkout=args.base_checkout)
+            print(json.dumps({'status': 'captured', 'packages': len(value['packages']), 'image_build': 'not-run'}))
+            return 0
+        if args.stage == 'prepare':
+            from .distribution_prepare import prepare_distribution
+            result = prepare_distribution(args.configuration, args.inputs, args.inputs_sha256,
+                                          args.output, secrets_path=args.secrets)
+            print(json.dumps(result))
+            return 0
         if args.stage in ("validate", "plan"):
             from .distribution_recipe import load_distribution, summary
             value, _ = load_distribution(args.configuration)
@@ -296,7 +335,8 @@ def main():
             return 0
         if args.stage == "repository-fetch":
             from .apt_sources import Catalog, capture
-            report = capture(args.output, Catalog.load(args.catalog, args.key_directory), cache=args.cache)
+            report = capture(args.output, Catalog.load(args.catalog, args.key_directory), cache=args.cache,
+                             confidential=args.confidential)
             print('Authenticated APT package capture complete: ' + str(len(report['packages'])) + ' packages')
             return 0
         if args.stage == "image":
@@ -325,7 +365,7 @@ def main():
             return build_source_package(args)
         return package(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as error:
-        if args.stage in ("validate", "plan") and not isinstance(error, ValueError):
+        if args.stage in ("validate", "plan", "fetch", "prepare", "build") and not isinstance(error, ValueError):
             print('karyo-builder: distribution input or output is unavailable; check the selected local files', file=sys.stderr)
             return 1
         detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)

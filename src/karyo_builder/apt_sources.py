@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 from urllib.parse import urlsplit
 
@@ -151,7 +152,35 @@ def run(args, *, log=None, **kwargs):
     return result.stdout
 
 
-def capture(destination, catalog, *, versions=None, cache=None):
+def capture(destination, catalog, *, versions=None, cache=None, confidential=False):
+    """Keep private source metadata closed without disabling APT's _apt sandbox."""
+    if type(confidential) is not bool:
+        raise ValueError('APT capture classification must be explicit boolean data')
+    if not confidential:
+        return _capture(destination, catalog, versions=versions, cache=cache)
+    if os.name != 'posix' or os.geteuid() != 0 or shutil.which('setfacl') is None:
+        raise ValueError('Confidential APT capture requires native root and the acl tools')
+    import pwd
+    root = Path(destination).resolve()
+    if any((parent / '.git').exists() for parent in (root, *root.parents)):
+        raise ValueError('APT captures must remain outside Git')
+    root.mkdir(mode=0o700)
+    apt_uid = pwd.getpwnam('_apt').pw_uid
+    granted = False
+    try:
+        subprocess.run(['setfacl', '-m', 'u:' + str(apt_uid) + ':--x', str(root)], check=True,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        granted = True
+        return _capture(root, catalog, versions=versions, cache=cache, root_ready=True)
+    finally:
+        if granted:
+            subprocess.run(['setfacl', '-x', 'u:' + str(apt_uid), str(root)], check=True,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if stat.S_IMODE(root.stat().st_mode) != 0o700:
+            raise ValueError('Confidential APT capture permissions changed; retain for review')
+
+
+def _capture(destination, catalog, *, versions=None, cache=None, root_ready=False):
     """Freeze declared packages using signed indexes; do not install on the host."""
     if os.name != 'posix' or os.geteuid() != 0:
         raise ValueError('APT capture requires the separate Linux build environment and root')
@@ -161,7 +190,8 @@ def capture(destination, catalog, *, versions=None, cache=None):
     root = Path(destination).resolve()
     if any((parent / '.git').exists() for parent in (root, *root.parents)):
         raise ValueError('APT captures must remain outside Git')
-    root.mkdir(mode=0o755)
+    if not root_ready:
+        root.mkdir(mode=0o755)
     public_home = root / 'public-key-inspection'; public_home.mkdir(mode=0o700)
     value = catalog.value
     architecture = value['architecture']
@@ -171,10 +201,18 @@ def capture(destination, catalog, *, versions=None, cache=None):
         raise ValueError('Version selection contains unmanaged APT packages')
     for name in ('sources', 'keys', 'preferences', 'lists/partial', 'cache/archives/partial', 'packages'):
         (root / name).mkdir(parents=True, mode=0o755, exist_ok=True)
+    # A caller may use umask 077 for private inputs. Named traversal on the
+    # detached root is still required, but the sandbox also needs these owned
+    # immutable public inputs and its ordinary APT state directories.
+    for path in root.rglob('*'):
+        if path.is_dir() and path != public_home:
+            path.chmod(0o755)
     apt_user = pwd.getpwnam('_apt')
     os.chown(root / 'packages', apt_user.pw_uid, apt_user.pw_gid)
     (root / 'status').write_bytes(b'')
     (root / 'preferences/vendors.pref').write_text(preferences(value))
+    (root / 'preferences/vendors.pref').chmod(0o644)
+    (root / 'status').chmod(0o644)
     for row in value['repositories']:
         probe = public_home / row['key_file']; probe.write_bytes(catalog.keys[row['id']])
         result = subprocess.run(['gpg', '--no-options', '--homedir', str(public_home), '--batch',
@@ -186,7 +224,10 @@ def capture(destination, catalog, *, versions=None, cache=None):
                 or sum(line.startswith('pub:') for line in result.stdout.splitlines()) != 1):
             raise ValueError('APT public-key fingerprint mismatch')
         key = root / 'keys' / row['key_file']; key.write_bytes(catalog.keys[row['id']])
-        (root / 'sources' / row['source_file']).write_text(source(row, architecture, str(key)))
+        key.chmod(0o644)
+        source_file = root / 'sources' / row['source_file']
+        source_file.write_text(source(row, architecture, str(key)))
+        source_file.chmod(0o644)
     options = apt_options(root, architecture); log = root / 'apt.log'
     (root / 'update.log').write_text(run(['apt-get', *options, 'update'], log=log))
     records = []

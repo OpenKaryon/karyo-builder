@@ -105,6 +105,9 @@ def live_build_arguments(recipe):
 def build_image(args):
     environment = native_environment()
     private_overlay = getattr(args, 'private_overlay', None)
+    configuration_overlay = getattr(args, 'configuration_overlay', None)
+    if private_overlay and configuration_overlay:
+        raise ValueError('Select one explicitly classified image overlay')
     raw = Path(args.recipe).read_bytes()
     recipe = parse_image_recipe(raw)
     output, work_root = Path(args.output).resolve(), Path(args.work_root).resolve()
@@ -134,6 +137,9 @@ def build_image(args):
         if private_overlay:
             private_record = capture_private_overlay(private_overlay, captured / 'private-overlay')
             merge_private_overlay(captured / 'private-overlay', config)
+        if configuration_overlay:
+            public_overlay = capture_private_overlay(configuration_overlay, captured / 'configuration-overlay')
+            merge_private_overlay(captured / 'configuration-overlay', config)
         (captured / 'image-recipe.json').write_bytes(raw)
         (captured / 'repository-manifest.json').write_bytes(repository_raw)
         plan = package_plan(recipe)
@@ -222,6 +228,9 @@ def build_image(args):
             'artifact': {'file': artifact.name, 'bytes': artifact.stat().st_size, 'sha256': sha256(artifact)},
             'validation': {'boot_catalog': 'bios-and-uefi-present', 'actual_boot': 'not-run',
                            'installation': 'not-run', 'secure_boot': 'not-run'}}
+        if configuration_overlay:
+            manifest['configuration_overlay'] = {'files': public_overlay['files'], 'bytes': public_overlay['bytes'],
+                                                 'classification': 'explicitly-nonconfidential'}
         if private_record:
             manifest['private_overlay'] = private_record
         (result / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')

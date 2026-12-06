@@ -1,0 +1,290 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Freeze the source and package inputs named by one distribution YAML."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+from urllib.request import urlopen
+
+from . import __version__
+from .apt_sources import Catalog, capture, sha256
+from .distribution_recipe import load_distribution, package
+from .image_recipe import parse_image_recipe
+from .repository import file_inventory
+from .vendor_recipe import capture_file
+
+
+def encoded(value):
+    return (json.dumps(value, sort_keys=True, ensure_ascii=False, indent=2) + '\n').encode()
+
+
+def write(path, data, mode=0o600):
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, mode)
+    with os.fdopen(descriptor, 'wb') as stream:
+        stream.write(data)
+
+
+def outside_git(path):
+    path = Path(path).resolve()
+    if any((parent / '.git').exists() for parent in (path, *path.parents)):
+        raise ValueError('Generated distribution inputs must remain outside Git')
+    return path
+
+
+def run(argv):
+    result = subprocess.run(list(map(str, argv)), stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    if result.returncode:
+        raise ValueError('Distribution input command failed; check the selected tools and source access')
+    return result.stdout
+
+
+def selections(value, base):
+    """One system package database, with a single exact version per architecture."""
+    chosen = {}
+    requested = [*base['packages'], *value['packages']['install'], *value['packages']['require_local'], 'karyo-linux-composition=0.1.0-2']
+    requested.extend(item for user in value['users'] for workspace in user['workspaces']
+                     for item in workspace['applications'])
+    requested.extend(item['package'] for item in value['extensions'])
+    if any(workspace['home_encryption']=='fscrypt' for user in value['users'] for workspace in user['workspaces']):
+        requested.extend(['karyo-profile-encryption=0.1.0-1','fscrypt','libpam-fscrypt','e2fsprogs'])
+    for selector in requested:
+        package(selector)
+        name, _, version = selector.partition('=')
+        name = name.removesuffix(':amd64')
+        previous = chosen.get(name)
+        if previous and version and previous != version:
+            raise ValueError('Distribution package version conflicts with the selected base')
+        chosen[name] = version or previous or ''
+    return chosen
+
+
+def freeze_base(value, root, checkout=None):
+    base = value['system']['base']
+    source = str(Path(checkout).resolve(strict=True)) if checkout else base['repository']
+    target = root / 'source.git'
+    run(['git', 'init', '--bare', target])
+    # Fetch only the requested history. The captured commit, not a moving ref,
+    # becomes the source of every later image-configuration export.
+    run(['git', '-c', 'core.hooksPath=/dev/null', '-C', target, 'fetch', '--no-tags',
+         '--depth=1', '--', source, base['ref']])
+    revision = run(['git', '-C', target, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}']).decode().strip()
+    if not re.fullmatch('[a-f0-9]{40,64}', revision):
+        raise ValueError('Source did not resolve to a Git commit')
+    run(['git', '-C', target, 'update-ref', 'refs/heads/captured', revision])
+    raw = run(['git', '-C', target, 'show', revision + ':' + base['recipe']])
+    recipe = parse_image_recipe(raw)
+    write(root / 'base-image.json', raw)
+    archive = root / 'source.tar'
+    run(['git', '-C', target, 'archive', '--format=tar', '--output=' + str(archive), revision])
+    return recipe, {'revision': revision, 'reference': base['ref'],
+                    'recipe_sha256': hashlib.sha256(raw).hexdigest(),
+                    'archive_sha256': sha256(archive), 'checkout_override': bool(checkout)}
+
+
+def public_key(specification):
+    if 'url' in specification:
+        with urlopen(specification['url'], timeout=60) as response:
+            # A redirect may not downgrade the public-key transport.
+            if not response.url.startswith('https://'):
+                raise ValueError('Repository key redirect must preserve HTTPS')
+            data = response.read(65537)
+    elif 'armored' in specification:
+        data = specification['armored'].encode()
+    else:
+        data = base64.b64decode(specification['base64'], validate=True)
+    if not 0 < len(data) <= 65536:
+        raise ValueError('Repository public key exceeds its limit')
+    if specification.get('sha256', sha256_bytes(data)) != sha256_bytes(data):
+        raise ValueError('Repository public-key hash differs from the selected input')
+    return data
+
+
+def sha256_bytes(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def catalog_for(value, root):
+    rows = []
+    for item in value['repositories']:
+        data = public_key(item['key'])
+        suffix = '.asc' if data.startswith(b'-----BEGIN PGP PUBLIC KEY BLOCK-----') else '.gpg'
+        filename = item['id'] + suffix
+        write(root / 'keys' / filename, data)
+        rows.append({**{field: item[field] for field in ('id', 'uri', 'suite', 'components', 'packages')},
+                     'source_file': item.get('source_file', item['id'] + '.sources'),
+                     'key_file': filename, 'key_sha256': sha256_bytes(data),
+                     'keyring': item.get('keyring', '/usr/share/keyrings/' + filename),
+                     'fingerprint': item['key']['fingerprint']})
+    if not rows:
+        return None
+    path = root / 'catalog.json'
+    write(path, encoded({'schema': 1, 'architecture': value['system']['architecture'], 'repositories': rows}))
+    return Catalog.load(path)
+
+
+def capture_local(configuration, value, root):
+    directory = Path(configuration).absolute().parent / value['packages']['directory']
+    if not directory.exists():
+        if value['packages']['snapshots']:
+            raise ValueError('Declared package snapshots are unavailable')
+        return []
+    if directory.is_symlink() or not directory.is_dir():
+        raise ValueError('Local packages require an ordinary directory')
+    target = root / 'local-packages'
+    target.mkdir()
+    records = []
+    snapshots = {item['directory']:item for item in value['packages']['snapshots']}
+    for name,snapshot in snapshots.items():
+        from .image import capture_repository
+        archive = root / 'local-archives' / name
+        archive.parent.mkdir(exist_ok=True)
+        _,raw = capture_repository(directory / name,snapshot['manifest_sha256'],archive)
+        write(archive.parent / (name+'-manifest.json'),raw)
+        for path in sorted((archive/'pool').rglob('*')):
+            if not path.is_file():
+                continue
+            item = {'file':path.relative_to(root).as_posix(),'sha256':sha256(path),'bytes':path.stat().st_size}
+            if path.name.endswith('.deb'):
+                item.update(package_identity(path))
+            records.append(item)
+    # Include explicitly supplied Debian source closures as well as binaries.
+    # The repository stage validates DSC checksums and rejects unrelated files.
+    for path in sorted(directory.iterdir()):
+        if path.name.startswith('.') or path.name in snapshots:
+            continue
+        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+~_%\-]*', path.name):
+            raise ValueError('Local package input requires a canonical basename')
+        digest = sha256(path) if path.is_file() and not path.is_symlink() else ''
+        record = capture_file(path, target / path.name, digest, limit=8 * 1024**3)
+        if path.name.endswith('.deb'):
+            record.update(package_identity(target / path.name))
+        records.append(dict(record, file='local-packages/' + path.name))
+    return records
+
+
+def package_identity(path):
+    fields = run(['dpkg-deb', '-f', path, 'Package', 'Version', 'Architecture']).decode().splitlines()
+    value = dict(line.split(': ', 1) for line in fields)
+    name, version, architecture = (value.get(field) for field in ('Package', 'Version', 'Architecture'))
+    if not isinstance(name, str) or not isinstance(version, str):
+        raise ValueError('Local package control identity is incomplete')
+    package(name + '=' + version)
+    if architecture not in ('all', 'amd64', 'i386'):
+        raise ValueError('Local package has an unsupported architecture')
+    return {'package': name, 'version': version, 'architecture': architecture}
+
+
+def freeze_packages(root, value, selected):
+    result, identities = [], set()
+    paths = sorted((root / 'local-packages').glob('*.deb'))
+    paths.extend(sorted((root / 'local-archives').glob('*/pool/**/*.deb')))
+    paths.extend(sorted((root / 'apt/packages').glob('*.deb')))
+    enabled = {'all', 'amd64', *value['system']['foreign_architectures']}
+    for path in paths:
+        item = package_identity(path)
+        key = item['package'] + (':i386' if item['architecture'] == 'i386' else '')
+        if key in identities or item['architecture'] not in enabled:
+            raise ValueError('Select one version of each enabled package architecture')
+        if key in selected and selected[key] and selected[key] != item['version']:
+            raise ValueError('Captured package does not match the selected exact version')
+        identities.add(key)
+        if key in selected or not path.is_relative_to(root / 'local-archives'):
+            selected[key] = item['version']
+        result.append(dict(item, file=path.relative_to(root).as_posix(), sha256=sha256(path), bytes=path.stat().st_size))
+    return result
+
+
+def fetch_distribution(configuration, destination, *, cache=None, checkout=None):
+    """Network/package capture only: no installation, signing or image build."""
+    if os.name != 'posix' or os.geteuid() != 0:
+        raise ValueError('Distribution fetch requires root in the separate Linux build environment')
+    value, raw = load_distribution(configuration)
+    root = outside_git(destination)
+    root.mkdir(mode=0o700, parents=True)
+    base, source = freeze_base(value, root, checkout)
+    selected = selections(value, base)
+    # Base architecture declarations remain mandatory for its own packages.
+    value['system']['foreign_architectures'] = list(dict.fromkeys(
+        [*base.get('foreign_architectures', []), *value['system']['foreign_architectures']]))
+    local = capture_local(configuration, value, root)
+    available = {item['package'] + (':i386' if item['architecture'] == 'i386' else ''): item['version']
+                 for item in local if 'package' in item}
+    missing = []
+    for selector in value['packages']['require_local']:
+        name, _, version = selector.partition('=')
+        name = name.removesuffix(':amd64')
+        if name not in available or version and available[name] != version:
+            missing.append(selector)
+    if missing:
+        write(root / 'missing-inputs.json', encoded({'schema': 1, 'required_local': missing}))
+        raise ValueError('Required local package inputs are missing; inspect the retained missing-inputs.json')
+    catalog = catalog_for(value, root)
+    if catalog:
+        managed = {name for row in catalog.value['repositories'] for name in row['packages']}
+        versions = {name: version for name, version in selected.items() if name in managed and version}
+        # A detached root allows only _apt to traverse it, without exposing the
+        # configuration directory or selected secret inputs to that account.
+        temporary = Path(tempfile.mkdtemp(prefix='karyo-apt-', dir='/var/tmp'))
+        temporary.rmdir()
+        try:
+            capture(temporary, catalog, versions=versions, cache=cache, confidential=True)
+        finally:
+            if temporary.exists():
+                shutil.move(str(temporary), root / 'apt')
+    packages = freeze_packages(root, value, selected)
+    archive_inputs = [{field:item[field] for field in ('file','sha256','bytes')} for item in local]
+    archive_inputs.extend({field:item[field] for field in ('file','sha256','bytes')}
+                          for item in packages if item['file'].startswith('apt/packages/'))
+    write(root / 'configuration.json', encoded(value))
+    record = {'schema': 1, 'kind': 'distribution-inputs', 'status': 'captured', 'builder_version': __version__,
+              'configuration_sha256': sha256_bytes(raw), 'source': source, 'packages': packages,'archive_inputs':archive_inputs,
+              'selected_packages': [name + ('=' + version if version else '') for name, version in sorted(selected.items())],
+              'dependency_scope': 'Selected local and declared repository inputs; image resolution records Debian dependencies'}
+    # The bare source contains links/metadata owned by Git. Its commit and archive
+    # are verified separately; all package/configuration data has an exact inventory.
+    record['files'] = file_inventory_without_source(root)
+    write(root / 'capture.json', encoded(record))
+    return record
+
+
+def file_inventory_without_source(root):
+    rows = []
+    for path in sorted(root.iterdir()):
+        if path.name in ('source.git', 'capture.json'):
+            continue
+        if path.is_symlink():
+            raise ValueError('Captured distribution files must not be links')
+        if path.is_dir():
+            rows.extend(dict(item, file=path.name + '/' + item['file']) for item in file_inventory(path))
+        else:
+            rows.append({'file': path.name, 'sha256': sha256(path), 'bytes': path.stat().st_size})
+    return sorted(rows, key=lambda row: row['file'])
+
+
+def verify_inputs(configuration, root, expected):
+    root = Path(root).resolve(strict=True)
+    if root.is_symlink() or root.stat().st_mode & 0o077:
+        raise ValueError('Select a closed distribution input directory')
+    if not re.fullmatch('[a-f0-9]{64}', expected or '') or sha256(root / 'capture.json') != expected:
+        raise ValueError('Distribution input manifest differs from the selected digest')
+    value, raw = load_distribution(configuration)
+    record = json.loads((root / 'capture.json').read_bytes())
+    if (record.get('schema'), record.get('kind'), record.get('status'), record.get('configuration_sha256')) != (
+            1, 'distribution-inputs', 'captured', sha256_bytes(raw)):
+        raise ValueError('Distribution configuration differs from the captured input')
+    if file_inventory_without_source(root) != record['files']:
+        raise ValueError('Distribution input data changed after capture')
+    revision = record['source']['revision']
+    actual = run(['git', '-C', root / 'source.git', 'rev-parse', 'refs/heads/captured^{commit}']).decode().strip()
+    if actual != revision:
+        raise ValueError('Captured source reference changed')
+    if sha256(root / 'source.tar') != record['source']['archive_sha256']:
+        raise ValueError('Captured source export changed')
+    return value, record

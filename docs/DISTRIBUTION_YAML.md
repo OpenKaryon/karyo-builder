@@ -14,16 +14,66 @@ strict structural validation without downloading, installing or signing anything
 contains only counts. This initial plan explicitly records `base_resolved: false`:
 it is not a package lock or a completed native build.
 
-Fetch/prepare/runtime compilation is the next stage; validate/plan alone do not
-claim to create accounts, populate homes, encrypt files or generate a working ISO.
-Existing low-level package/repository/image commands remain supported.
+`karyo-builder fetch distro.yaml --output /srv/work/inputs --cache /srv/cache/debs`
+runs as root in the separate Linux build environment. It resolves the base ref
+once, retains a shallow source repository and exact export, captures local Debian
+packages/source closures and authenticates declared repository packages. Optional
+`--base-checkout` explicitly selects local development sources and is recorded.
+The completed `capture.json` digest selects the input cohort for preparation.
+
+`karyo-builder prepare distro.yaml --inputs /srv/work/inputs
+--inputs-sha256 <digest> --secrets /srv/private/secrets.yaml --output /srv/work/prepared`
+creates the internal image/repository recipes and root-private composition overlay.
+Omit `--secrets` when no file references require it. Preparation verifies the
+original configuration and package inventory, deduplicates package selections and
+preserves base version pins. Only explicitly referenced secret fields enter the
+payload; the entire secrets file and account passwords are never copied.
+
+Both stages retain closed 0700 work directories and print counts rather than
+configuration data. Fetch uses an isolated APT state and the normal `_apt` sandbox;
+its detached staging root temporarily grants only that account traversal, removed
+before retention. Install the native `acl` tools for this confidential capture.
+
+Local `packages/` can contain DEBs and their complete DSC source closures. Supplied
+files become signed installation-media archive inputs in the later repository
+stage; Builder does not silently replace a base pin. Declared APT scopes capture
+their selected binaries, not their full Debian dependency closure or upstream
+source releases. Native image resolution records those dependencies separately.
+
+`packages.require_local` declares mandatory local package selectors. Missing or
+wrong versions stop capture before contacting vendor repositories and are listed
+in a private `missing-inputs.json`. `packages.snapshots` can select an existing
+signed Builder snapshot stored in a named subdirectory of packages: each entry
+provides its `directory` and reviewed `manifest_sha256`. Signature verification,
+the complete pool and DSC closures are retained. Snapshot binaries are available
+to the solver; unrelated binaries are not automatically added to the install set.
+
+The generated runtime plan requires the compatible `karyo-linux-composition`
+package in the captured cohort before preparing any secret payload. Runtime
+application and the final signed repository/image stages are separate from
+fetch/prepare; generating plans does not create accounts or claim an installable
+ISO. Existing low-level package/repository/image commands remain supported. All
+prepared jobs are kept private, including a nonconfidential composition, until an
+explicitly classified build path selects the artifact policy.
+
+`karyo-builder build distro.yaml --workspace /srv/private/job --sdk-image <sdk>
+--gnupg-home <external-context> --work-root /srv/native-live --output /srv/images`
+runs the same capture/preparation stages, creates and signs the media archive and
+delegates image construction to the existing native VM gate. The configuration
+must name its public signing fingerprint. Optional secrets/cache/base-checkout
+arguments have the same meaning as above. Signing credentials are never copied;
+the operator supplies an already available signing context. The source commit and
+confidential classification are bound to preflight and cannot change mid-job.
+Workflow-order tests replace the image stage: this frontend's development checks
+do not construct an ISO or claim image/installer acceptance.
 
 ## Fields
 
 - `schema: 1`; `confidential` defaults to true.
 - `system`: logical build name, quoted version, Debian `trixie`/`amd64`, base Git
   repository/reference/image recipe, optional kernel modules, masked service or
-  socket names and the supported additional `i386` architecture.
+  socket names, additional Debian archive areas and the supported `i386` architecture.
+  Optional hidden launcher/autostart IDs and package cohorts are explicit data.
 - `packages`: extra system package selectors and relative local-DEB directory.
 - `repositories`: caller-selected HTTPS sources with suite/components, package
   scope and one public-key input (HTTPS URL, armored text or base64 binary), full
@@ -34,6 +84,8 @@ Existing low-level package/repository/image commands remain supported.
   name, package/application selection and a list of ordinary `desktops`.
   Workspaces get independent existing DE contexts; desktops within one workspace
   share it. The main workspace uses its login account and login-manager lifecycle.
+  `catalog: selected` limits the system menu to explicitly chosen package launchers;
+  the default `inherit` retains the base menu policy. There are at most 32 roles.
 - Child workspace protection is `none`, `home` or `separate`; home encryption is
   `none` or `fscrypt`. fscrypt requires a separate password, entered at installed
   setup rather than embedded in media. `on_leave` is `keep` or `close`.

@@ -24,6 +24,14 @@ versions, architectures, SHA256 and byte counts. Package control identity is
 also checked. A package blob cache is optional: cached bytes are rehashed and
 matched to the freshly authenticated index before reuse.
 
+`--confidential` requires the native `acl` tools. It grants only the sandbox UID
+temporary named traversal access to the fresh capture root; ordinary users do
+not receive access. Trusted key/index parents remain root-owned. The named ACL
+is removed after success or failure and the retained root must be 0700. Use a
+detached staging parent accessible to `_apt`, such as `/var/tmp`; do not open
+private project or secret-input ancestors to the sandbox. This retains normal
+APT sandboxing rather than changing `APT::Sandbox::User`.
+
 Callers bind a retained capture using its exact manifest SHA256. A changed or
 incomplete cohort cannot replace an approved input. This stage captures the
 declared packages, not every Debian dependency; native image resolution still

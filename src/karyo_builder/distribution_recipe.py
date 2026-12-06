@@ -109,7 +109,7 @@ def validate_distribution(data):
     value.setdefault('confidential',True)
     if type(value['confidential']) is not bool:
         raise ValueError('Confidential output classification must be explicit boolean data')
-    system = mapping(value['system'], ('name','version','base'), ('architecture','distribution','modules','masked_services','foreign_architectures'))
+    system = mapping(value['system'], ('name','version','base'), ('architecture','distribution','modules','masked_services','foreign_architectures','hidden_launchers','hidden_autostart','hidden_application_packages','archive_areas'))
     label(system['name'])
     if not isinstance(system['version'],str) or not re.fullmatch(r'[0-9][a-z0-9.+-]{0,39}',system['version']):
         raise ValueError('Distribution version must be a bounded quoted string')
@@ -138,9 +138,32 @@ def validate_distribution(data):
         return item
     system['masked_services']=strings(system.get('masked_services',[]),service,maximum=64)
     system['foreign_architectures']=strings(system.get('foreign_architectures',[]),foreign_architecture,maximum=1)
-    packages=mapping(value.setdefault('packages',{}),(),('install','directory'))
+    def desktop_id(item):
+        if not isinstance(item,str) or not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]{0,239}\.desktop',item):
+            raise ValueError('Application visibility requires desktop-file basenames')
+        return item
+    for field in ('hidden_launchers','hidden_autostart'):
+        system[field]=strings(system.get(field,[]),desktop_id,maximum=256)
+    system['hidden_application_packages']=strings(system.get('hidden_application_packages',[]),package_name,maximum=64)
+    def area(item):
+        if item not in ('main','contrib','non-free','non-free-firmware'):
+            raise ValueError('Unsupported Debian archive area')
+        return item
+    system['archive_areas']=strings(system.get('archive_areas',[]),area,maximum=4)
+    packages=mapping(value.setdefault('packages',{}),(),('install','directory','require_local','snapshots'))
     packages['install']=strings(packages.get('install',[]),package)
     packages['directory']=relative(packages.get('directory','packages'))
+    packages['require_local']=strings(packages.get('require_local',[]),package)
+    packages.setdefault('snapshots',[])
+    if not isinstance(packages['snapshots'],list) or len(packages['snapshots'])>8:
+        raise ValueError('Package snapshot list exceeds its limit')
+    snapshot_paths=set()
+    for snapshot in packages['snapshots']:
+        mapping(snapshot,('directory','manifest_sha256'))
+        identifier(snapshot['directory'])
+        if snapshot['directory'] in snapshot_paths or not isinstance(snapshot['manifest_sha256'],str) or not re.fullmatch('[a-f0-9]{64}',snapshot['manifest_sha256']):
+            raise ValueError('Package snapshots require distinct directories and exact manifest hashes')
+        snapshot_paths.add(snapshot['directory'])
     repositories=value.setdefault('repositories',[])
     if not isinstance(repositories,list) or len(repositories)>32:
         raise ValueError('Too many distribution repositories')
@@ -205,7 +228,7 @@ def validate_distribution(data):
         if not isinstance(workspaces,list) or not 1<=len(workspaces)<=32:raise ValueError('Invalid workspace list')
         workspace_ids=set();work_count=0
         for index, workspace in enumerate(workspaces):
-            mapping(workspace,('id','title'),('account','password','home_encryption','on_leave','workstation','applications','desktops'))
+            mapping(workspace,('id','title'),('account','password','home_encryption','on_leave','workstation','applications','desktops','catalog'))
             identifier(workspace['id']);workspace['title']=label(workspace['title'],caption=True)
             if workspace['id'] in workspace_ids:raise ValueError('Duplicate workspace identifier')
             workspace_ids.add(workspace['id'])
@@ -227,9 +250,13 @@ def validate_distribution(data):
             work_count+=workspace['workstation']
             if work_count>1:raise ValueError('One native workstation role is supported per user family')
             workspace['applications']=strings(workspace.get('applications',[]),package)
+            workspace.setdefault('catalog','inherit')
+            if workspace['catalog'] not in ('inherit','selected'):
+                raise ValueError('Workspace catalog must inherit or select explicit application packages')
             workspace['desktops']=strings(workspace.get('desktops',['Desktop 1']),label,maximum=32,empty=False)
             scopes[(user['id'],workspace['id'])]=workspace
     if installer_count!=1:raise ValueError('Exactly one person must bind to the installer account')
+    if len(scopes)>32:raise ValueError('Distribution supports at most 32 workspace menu roles')
     files=value.setdefault('files',[]);targets=set()
     if not isinstance(files,list) or len(files)>512:raise ValueError('Invalid distribution file list')
     for entry in files:
@@ -269,7 +296,7 @@ def validate_distribution(data):
     if 'signing_key' in output and (not isinstance(output['signing_key'],str) or not re.fullmatch('[A-F0-9]{40}',output['signing_key'])):
         raise ValueError('Signing identity must be a complete public fingerprint')
     selections = {}
-    requested = [*packages['install'], *(item['package'] for item in extensions)]
+    requested = [*packages['install'], *packages['require_local'], *(item['package'] for item in extensions)]
     requested.extend(item for user in users for workspace in user['workspaces'] for item in workspace['applications'])
     for selector in requested:
         name, separator, version = selector.partition('=')

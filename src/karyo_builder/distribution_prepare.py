@@ -1,0 +1,132 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Compile frozen YAML inputs into internal image, archive and runtime plans."""
+import copy
+import json
+import os
+from pathlib import Path
+import shutil
+
+from .apt_sources import Catalog, install
+from .configuration_yaml import read_yaml
+from .distribution_inputs import encoded, outside_git, sha256, verify_inputs, write
+from .distribution_recipe import application_role
+from .image_recipe import parse_image_recipe
+
+
+def file_data(entry, secrets):
+    value = entry['value']
+    if 'secret' in value:
+        data = secrets
+        for field in value['secret'].split('.'):
+            if not isinstance(data, dict) or field not in data:
+                raise ValueError('A declared secret field is unavailable')
+            data = data[field]
+        if value.get('encoding', 'text') == 'json':
+            return encoded(data)
+    elif 'json' in value:
+        return encoded(value['json'])
+    else:
+        data = value['text']
+    if not isinstance(data, str):
+        raise ValueError('Text file input must resolve to a string')
+    result = data.encode()
+    if len(result) > 1024 * 1024:
+        raise ValueError('Provisioned file exceeds its limit')
+    return result
+
+
+def runtime_plan(value, root, secrets):
+    """Passwords are chosen on the installed system, never rendered into media."""
+    plan = {'schema': 1, 'users': copy.deepcopy(value['users']), 'files': [],
+            'application_visibility': {'hidden_launchers': value['system']['hidden_launchers'],
+                                       'hidden_autostart': value['system']['hidden_autostart'],
+                                       'hidden_packages': value['system']['hidden_application_packages']},
+            'extensions': copy.deepcopy(value['extensions'])}
+    for user in plan['users']:
+        for workspace in user['workspaces']:
+            workspace['application_role'] = application_role(user['id'], workspace['id'])
+    for index, entry in enumerate(value['files']):
+        filename = 'file-' + str(index)
+        data = file_data(entry, secrets)
+        if len(data) > 1024 * 1024:
+            raise ValueError('Provisioned file exceeds its limit')
+        write(root / 'payload' / filename, data)
+        plan['files'].append({**{key: entry[key] for key in ('user', 'workspace', 'target')},
+                              'payload': filename})
+    write(root / 'plan.json', encoded(plan))
+    return plan
+
+
+def copy_inputs(source, target, records):
+    target.mkdir()
+    rows = []
+    for item in records:
+        path = source / item['file']
+        destination = target / path.name
+        if destination.exists():
+            raise ValueError('Repository inputs require distinct basenames')
+        shutil.copyfile(path, destination)
+        if sha256(destination) != item['sha256']:
+            raise ValueError('Package input changed during preparation')
+        rows.append({'path': destination.relative_to(target.parent).as_posix(), 'sha256': item['sha256']})
+    return rows
+
+
+def prepare_distribution(configuration, inputs, expected, destination, *, secrets_path=None):
+    """Preparation never runs package lifecycle scripts or image construction."""
+    if os.name != 'posix' or os.geteuid() != 0:
+        raise ValueError('Distribution preparation requires the separate root Linux build environment')
+    source = Path(inputs).resolve(strict=True)
+    value, record = verify_inputs(configuration, source, expected)
+    if not any(item['package']=='karyo-linux-composition' and item['version']=='0.1.0-2'
+               for item in record['packages']):
+        raise ValueError('Capture the compatible composition runtime package before preparing media')
+    secrets = read_yaml(secrets_path, private=True)[0] if secrets_path else {}
+    root = outside_git(destination)
+    if root.is_relative_to(source) or source.is_relative_to(root):
+        raise ValueError('Prepared and fetched inputs need separate directories')
+    root.mkdir(mode=0o700, parents=True)
+    base = parse_image_recipe((source / 'base-image.json').read_bytes())
+    base['packages'] = record['selected_packages']
+    base['version'] = value['system']['version']
+    base['archive_areas'] = list(dict.fromkeys([*base['archive_areas'],*value['system']['archive_areas']]))
+    normalized = json.loads((source / 'configuration.json').read_bytes())
+    base['foreign_architectures'] = normalized['system']['foreign_architectures']
+    parse_image_recipe(encoded(base))
+    write(root / 'image.json', encoded(base))
+    # Keep DSC closures explicitly supplied beside local binaries. Validation by
+    # the repository stage rejects missing or unrelated source archive members.
+    selected_files = record['archive_inputs']
+    repository_inputs = copy_inputs(source, root / 'packages', selected_files)
+    if not repository_inputs:
+        raise ValueError('Installation media requires at least one captured archive package')
+    repository = {'schema': 1, 'codename': base['distribution'], 'architecture': base['architecture'],
+                  'foreign_architectures': base['foreign_architectures'], 'component': 'main',
+                  'origin': value['system']['name'], 'label': value['system']['name'],
+                  'validity': {'kind': 'installation-media'}, 'inputs': repository_inputs}
+    write(root / 'repository.json', encoded(repository))
+    overlay = root / 'overlay'
+    overlay.mkdir(mode=0o700)
+    chroot = overlay / 'includes.chroot'
+    runtime_plan(value, chroot / 'etc/karyo-linux/composition', secrets)
+    if value['repositories']:
+        install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition')
+    modules = value['system']['modules']
+    if modules:
+        write(chroot / 'etc/modules-load.d/karyo-composition.conf', ('\n'.join(modules) + '\n').encode(), 0o644)
+    # Typed unit names are data passed to the generic runtime. No shell is
+    # generated from configuration or secret values.
+    write(chroot / 'etc/karyo-linux/composition/system.json', encoded({
+        'schema': 1, 'masked_services': value['system']['masked_services']}))
+    write(overlay / 'hooks/live/0930-karyo-composition.hook.chroot',
+          b'#!/bin/sh\nset -eu\n/usr/sbin/karyo-linux-composition apply-system\n', 0o755)
+    # Source refs must remain usable by the existing image exporter even after
+    # the authoring checkout advances or disappears.
+    shutil.copytree(source / 'source.git', root / 'source.git')
+    write(root / 'build.json', encoded({'schema': 1, 'kind': 'prepared-distribution',
+        'confidential': value['confidential'], 'configuration': 'source.git',
+        'revision': record['source']['revision'], 'input_manifest_sha256': expected,
+        'signing_key': value['output'].get('signing_key'),
+        'runtime': {'package': 'karyo-linux-composition', 'schema': 1}}))
+    return {'status': 'prepared', 'packages': len(record['packages']), 'files': len(value['files']),
+            'confidential': value['confidential'], 'image_build': 'not-run', 'signing': 'not-run'}
