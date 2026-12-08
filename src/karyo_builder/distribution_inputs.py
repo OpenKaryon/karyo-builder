@@ -53,7 +53,7 @@ def selections(value, base):
                      for item in workspace['applications'])
     requested.extend(item['package'] for item in value['extensions'])
     if any(workspace['home_encryption']=='fscrypt' for user in value['users'] for workspace in user['workspaces']):
-        requested.extend(['karyo-profile-encryption=0.1.0-1','fscrypt','libpam-fscrypt','e2fsprogs'])
+        requested.extend(['karyo-profile-encryption','fscrypt','libpam-fscrypt','e2fsprogs'])
     for selector in requested:
         package(selector)
         name, _, version = selector.partition('=')
