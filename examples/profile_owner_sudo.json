@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-profile-owner-sudo",
-    "version": "0.1.0-2",
+    "version": "0.1.0-2+20261217.1",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Optional owner-password authentication for Karyo workspace sudo",

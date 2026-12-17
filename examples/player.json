@@ -5,7 +5,7 @@
   },
   "package": {
     "name": "karyo-player",
-    "version": "0.1.0-4",
+    "version": "0.1.0-4+20261217.1",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Karyo native media library and player",

@@ -5,15 +5,15 @@
   },
   "package": {
     "name": "karyo-session",
-    "version": "0.1.0-6",
+    "version": "0.1.0-6+20261217.1",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
     "description": "Standalone Karyo desktop session",
     "section": "x11",
     "depends": [
-      "karyo-shell (= 0.1.0-5)",
-      "karyo-lock (= 0.1.0-4)",
-      "karyo-session-entry (= 0.1.0-5)",
+      "karyo-shell (= 0.1.0-5+20261217.1)",
+      "karyo-lock (= 0.1.0-4+20261217.1)",
+      "karyo-session-entry (= 0.1.0-5+20261217.1)",
       "xdg-desktop-portal",
       "xdg-desktop-portal-gtk",
       "xdg-desktop-portal-wlr",
@@ -22,7 +22,7 @@
       "xterm | x-terminal-emulator",
       "polkitd",
       "slurp",
-      "karyo-fonts (= 0.1.0-4)"
+      "karyo-fonts (= 0.1.0-4+20261217.1)"
     ]
   },
   "build": {
