@@ -30,7 +30,9 @@ def capture_private_overlay(source, destination):
         info = path.lstat()
         target = destination / relative
         if stat.S_ISDIR(info.st_mode):
-            target.mkdir(mode=stat.S_IMODE(info.st_mode) & 0o777)
+            mode = stat.S_IMODE(info.st_mode) & 0o777
+            target.mkdir(mode=mode)
+            target.chmod(mode)
             continue
         if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise ValueError('Private overlay accepts regular files without links only')
@@ -63,7 +65,10 @@ def merge_private_overlay(source, configuration):
         if path.is_dir():
             if target.is_symlink() or (target.exists() and not target.is_dir()):
                 raise ValueError('Private overlay conflicts with base configuration')
-            target.mkdir(mode=stat.S_IMODE(path.stat().st_mode), exist_ok=True)
+            if not target.exists():
+                mode = stat.S_IMODE(path.stat().st_mode) & 0o777
+                target.mkdir(mode=mode)
+                target.chmod(mode)
         else:
             if target.exists() or target.is_symlink():
                 raise ValueError('Private overlay cannot replace base configuration files')

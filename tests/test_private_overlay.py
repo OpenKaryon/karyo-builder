@@ -33,6 +33,43 @@ class PrivateOverlayTest(unittest.TestCase):
         if os.name == 'posix':
             self.assertEqual(stat.S_IMODE((captured / self.secret.relative_to(self.source)).stat().st_mode), 0o600)
 
+    @unittest.skipUnless(os.name == 'posix', 'native filesystem protections')
+    def test_public_and_private_modes_survive_both_build_masks(self):
+        from karyo_builder.image import install_media_archive
+        public = self.source/'includes.chroot/etc/apt/sources.list.d'
+        public.mkdir(parents=True)
+        public.chmod(0o755)
+        repo = self.root/'repository'
+        repo.mkdir(mode=0o700)
+        key = repo/'archive-keyring.gpg'
+        key.write_bytes(b'fixture')
+        key.chmod(0o600)
+        for mask in (0o022, 0o077):
+            previous = os.umask(mask)
+            try:
+                captured = self.root/f'capture-{mask}'
+                base = self.root/f'config-{mask}'
+                base.mkdir()
+                capture_private_overlay(self.source, captured)
+                merge_private_overlay(captured, base)
+                for stage in (captured, base):
+                    self.assertEqual(stat.S_IMODE((stage/public.relative_to(self.source)).stat().st_mode), 0o755)
+                chroot = base/'includes.chroot'
+                install_media_archive(chroot, repo, 'main')
+                secret = base/self.secret.relative_to(self.source)
+                self.assertEqual(stat.S_IMODE(secret.parent.stat().st_mode), 0o700)
+                self.assertEqual(stat.S_IMODE(secret.stat().st_mode), 0o600)
+                for name in ('etc/apt/sources.list.d/karyo-media.sources',
+                             'usr/share/keyrings/karyo-archive.gpg', 'opt/karyo/archive/archive-keyring.gpg'):
+                    path = chroot/name
+                    self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o644)
+                    while path.parent != chroot:
+                        path = path.parent
+                        self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755)
+                self.assertEqual(stat.S_IMODE(key.stat().st_mode), 0o600)
+            finally:
+                os.umask(previous)
+
     def test_base_file_cannot_be_overwritten(self):
         base = self.root / 'configuration'
         target = base / self.secret.relative_to(self.source)

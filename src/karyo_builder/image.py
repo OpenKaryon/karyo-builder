@@ -67,6 +67,32 @@ def capture_repository(source, expected, destination):
     return value, raw
 
 
+def install_media_archive(include, repository, component):
+    """Use public permissions only on directories and files served to APT."""
+    include.mkdir(exist_ok=True)
+    for name in ('etc', 'etc/apt', 'etc/apt/sources.list.d', 'opt', 'opt/karyo',
+                 'usr', 'usr/share', 'usr/share/keyrings'):
+        path = include / name
+        if path.is_symlink():
+            raise ValueError('Unexpected link in media archive layout')
+        path.mkdir(exist_ok=True)
+        path.chmod(0o755)
+    source = include / 'etc/apt/sources.list.d/karyo-media.sources'
+    key = include / 'usr/share/keyrings/karyo-archive.gpg'
+    if any(os.path.lexists(path) for path in (source, key)):
+        raise ValueError('The media archive source and keyring are reserved')
+    source.write_text('Types: deb\nURIs: file:/opt/karyo/archive\nSuites: trixie\nComponents: ' +
+                      component + '\nSigned-By: /usr/share/keyrings/karyo-archive.gpg\n')
+    source.chmod(0o644)
+    archive = include / 'opt/karyo/archive'
+    shutil.copytree(repository, archive)
+    archive.chmod(0o755)
+    for path in archive.rglob('*'):
+        path.chmod(0o755 if path.is_dir() else 0o644)
+    shutil.copyfile(repository / 'archive-keyring.gpg', key)
+    key.chmod(0o644)
+
+
 def capture_configuration(source, reference, directory, destination):
     source = Path(source).resolve(strict=True)
     revision = command(['git', '-C', str(source), 'rev-parse', '--verify', '--end-of-options', reference + '^{commit}'])
@@ -172,15 +198,7 @@ def build_image(args):
             # chroot, which does not carry includes.chroot. Keep this source in
             # the installed payload view only.
             include = build / 'config/includes.chroot'
-            runtime_sources = include / 'etc/apt/sources.list.d'
-            runtime_sources.mkdir(parents=True, exist_ok=True)
-            (runtime_sources / 'karyo-media.sources').write_text(
-                'Types: deb\nURIs: file:/opt/karyo/archive\nSuites: trixie\nComponents: ' +
-                component + '\nSigned-By: /usr/share/keyrings/karyo-archive.gpg\n')
-            (include / 'opt/karyo').mkdir(parents=True, exist_ok=True)
-            shutil.copytree(captured / 'repository', include / 'opt/karyo/archive')
-            (include / 'usr/share/keyrings').mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(captured / 'repository/archive-keyring.gpg', include / 'usr/share/keyrings/karyo-archive.gpg')
+            install_media_archive(include, captured / 'repository', component)
             # Bootstrap remains native amd64. Enable secondary package targets
             # only inside the fresh stamped chroot before native chroot APT;
             # never change the image-build host's dpkg configuration.
