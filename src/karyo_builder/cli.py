@@ -215,6 +215,11 @@ def main():
             configuration.add_argument('--inputs', required=True, help='Completed fetch directory')
             configuration.add_argument('--inputs-sha256', required=True, help='Reviewed SHA256 of capture.json')
             configuration.add_argument('--secrets', help='Optional offline validation only. Use export-seeds separately after installation.')
+    release = subcommands.add_parser('check-cohort', help='Compare package recipes, image pins and optional indexes')
+    release.add_argument('--recipes', action='append', required=True, help='Directory of package JSON recipes')
+    release.add_argument('--image', dest='images', action='append', required=True, help='Release image JSON')
+    release.add_argument('--index', dest='indexes', action='append', default=[],
+                         help='Already authenticated uncompressed Packages file')
     seeds = subcommands.add_parser('export-seeds', help='Export external files separately from image construction')
     seeds.add_argument('configuration')
     seeds.add_argument('--secrets', required=True)
@@ -307,6 +312,10 @@ def main():
     view.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
+        if args.stage == 'check-cohort':
+            from .cohort import check_release
+            print(json.dumps(check_release(args), sort_keys=True))
+            return 0
         if args.stage == 'export-seeds':
             from .distribution_prepare import export_seeds
             print(json.dumps(export_seeds(args.configuration, args.secrets, args.output)))
@@ -373,7 +382,7 @@ def main():
             return build_source_package(args)
         return package(args)
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError, tarfile.TarError) as error:
-        if args.stage in ("validate", "plan", "fetch", "prepare", "build") and not isinstance(error, ValueError):
+        if args.stage in ("validate", "plan", "fetch", "prepare", "build", "export-seeds") and not isinstance(error, ValueError):
             print('karyo-builder: distribution input or output is unavailable; check the selected local files', file=sys.stderr)
             return 1
         detail = error.stderr.strip() if isinstance(error, subprocess.CalledProcessError) and error.stderr else str(error)
