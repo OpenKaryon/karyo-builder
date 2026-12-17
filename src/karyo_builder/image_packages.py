@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Translate exact APT selectors into native live-build lists and scoped pins."""
+import re
 
 
 def package_plan(recipe):
@@ -23,3 +24,38 @@ def package_plan(recipe):
     return {'schema': 1, 'selectors': list(recipe['packages']), 'packages': packages,
             'build_apt_preferences': '\n'.join(preferences),
             'scope': 'Chroot-only exact version selection; removed by native live-build before shipping'}
+
+
+def reconcile(selectors, installed, native):
+    """Match requested identities against installed packages, never cache hits."""
+    direct, virtual = {}, {}
+    for row in installed:
+        name, arch = row['package'], row['architecture']
+        direct.setdefault(name, []).append((arch, row['version'], row))
+        for field in row.get('provides', '').split(','):
+            match = re.fullmatch(r'([a-z0-9][a-z0-9.+-]*)(?:\s*\(=\s*([^\s()]+)\))?', field.strip())
+            if match:
+                virtual.setdefault(match[1], []).append((arch, match[2], row))
+
+    matches, failures = [], []
+    for selector in selectors:
+        qualified, _, pin = selector.partition('=')
+        name, _, requested = qualified.partition(':')
+        arch = requested or native
+        candidates = direct.get(name, [])
+        # A conflicting installed real package cannot be excused by an
+        # unrelated provider. Replaces alone never supplies a dependency.
+        kind = 'package' if candidates else 'provides'
+        candidates = candidates or virtual.get(name, [])
+        suitable = [(version, row) for actual, version, row in candidates
+                    if actual in (arch, 'all') and (not pin or version == pin)]
+        if not suitable:
+            found = ', '.join(f"{r['package']}:{a}={v or 'unversioned'}" for a, v, r in candidates)
+            failures.append(selector + ' (found ' + (found or 'none') + ')')
+            continue
+        version, row = suitable[0]
+        matches.append({'selector': selector, 'match': kind, 'matched_version': version,
+                        **{key: row[key] for key in ('package', 'architecture', 'version')}})
+    if failures:
+        raise ValueError('Unsatisfied image package selectors: ' + '; '.join(failures))
+    return matches

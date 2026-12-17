@@ -15,7 +15,7 @@ from .cli import command, sha256
 from .image_recipe import image_filename, parse_image_recipe
 from .architectures import foreign_architectures
 from .image_inputs import resolved_inputs
-from .image_packages import package_plan
+from .image_packages import package_plan, reconcile
 from .image_size import image_size_report
 from .repository import file_inventory
 from .private_overlay import capture_private_overlay, merge_private_overlay, protect_private_artifacts
@@ -192,6 +192,7 @@ def build_image(args):
                                    check=True, stdout=log, stderr=subprocess.STDOUT)
             subprocess.run(['lb', 'build'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
         input_record = resolved_inputs(build, captured / 'repository')
+        matches = reconcile(plan['selectors'], input_record['installed'], recipe['architecture'])
         input_path = result / 'resolved_inputs.json'
         input_path.write_text(json.dumps(input_record, indent=2) + '\n')
         iso = build / 'live-image-amd64.hybrid.iso'
@@ -217,7 +218,8 @@ def build_image(args):
         (result / 'repository-manifest.json').write_bytes(repository_raw)
         manifest = {'schema': 1, 'kind': 'live-image', 'status': 'built', 'builder_version': __version__,
             'recipe': {'sha256': sha256(captured / 'image-recipe.json'), 'resolved': recipe},
-            'package_plan': {'file': plan_path.name, 'sha256': sha256(plan_path)},
+            'package_plan': {'file': plan_path.name, 'sha256': sha256(plan_path),
+                             'verified_selectors': matches},
             'configuration': source_record, 'repository_manifest_sha256': args.repository_manifest_sha256,
             'resolved_inputs': {'file': input_path.name, 'sha256': sha256(input_path),
                                 'installed_packages': len(input_record['installed']),

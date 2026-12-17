@@ -19,7 +19,7 @@ def binary_identity(path):
     return tuple(values)
 
 
-def installed_identities(squashfs):
+def installed_identities(squashfs, provides=None):
     raw = subprocess.check_output(['unsquashfs', '-cat', str(squashfs), 'var/lib/dpkg/status'], text=True)
     result = []
     names = set()
@@ -30,6 +30,8 @@ def installed_identities(squashfs):
         if not all(identity) or (identity[0], identity[2]) in names:
             raise ValueError('The shipped package database has an ambiguous installed identity')
         names.add((identity[0], identity[2]));result.append(identity)
+        if provides is not None and row.get('Provides'):
+            provides[identity] = ' '.join(row['Provides'].split())
     if not result:raise ValueError('The shipped filesystem contains no installed packages')
     return sorted(result)
 
@@ -84,13 +86,16 @@ def metadata_inputs(build):
 
 def resolved_inputs(build, repository):
     build, repository = Path(build), Path(repository)
-    installed = installed_identities(build / 'binary/live/filesystem.squashfs')
+    provides = {}
+    installed = installed_identities(build / 'binary/live/filesystem.squashfs', provides)
     inputs = package_inputs(build, repository)
     missing = [value for value in installed if value not in inputs]
     if missing:
         raise ValueError('Missing exact native binaries for shipped packages: ' +
                          ', '.join(':'.join(value) for value in missing))
     selected = set(installed)
+    for identity, field in provides.items():
+        inputs[identity]['provides'] = field
     return {'schema':1,'generator_sha256':sha256(Path(__file__)),
         'scope':'Exact shipped binary identities and retained native input hashes; not a byte-reproducibility claim',
         'installed':[inputs[value] for value in installed],

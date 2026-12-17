@@ -21,3 +21,39 @@ class ImagePackagePlanTest(unittest.TestCase):
     def test_contradictory_versions_are_not_silently_dropped(self):
         with self.assertRaisesRegex(ValueError, 'Conflicting exact image versions'):
             package_plan({'packages': ['example=1.0', 'example=2.0']})
+
+
+class FinalInventoryTest(unittest.TestCase):
+    def check(self, selectors, installed):
+        from karyo_builder.image_packages import reconcile
+        return reconcile(selectors, installed, 'amd64')
+
+    def test_equal_counts_do_not_hide_missing_kernel_wrong_architecture_or_version(self):
+        rows = [dict(package='other', architecture='amd64', version='1'),
+                dict(package='tool', architecture='amd64', version='2'),
+                dict(package='library', architecture='amd64', version='1')]
+        with self.assertRaisesRegex(ValueError, 'linux-image-amd64.*tool=1.*library:i386'):
+            self.check(['linux-image-amd64', 'tool=1', 'library:i386'], rows)
+        with self.assertRaises(ValueError):
+            self.check(['tool'], [dict(rows[1], architecture='i386')])
+
+    def test_all_and_explicit_foreign_architecture_and_epoch(self):
+        rows = [dict(package='tool', architecture='all', version='2:1.0'),
+                dict(package='library', architecture='i386', version='1')]
+        matched = self.check(['tool=2:1.0', 'library:i386'], rows)
+        self.assertEqual([row['architecture'] for row in matched], ['all', 'i386'])
+
+    def test_only_declared_provides_can_satisfy_virtual_packages(self):
+        from unittest.mock import patch
+        from karyo_builder.image_inputs import installed_identities
+        status = ('Package: provider\nStatus: install ok installed\nArchitecture: amd64\nVersion: 5\n'
+                  'Provides: alias,\n feature (= 2:1)\nReplaces: legacy\n\n')
+        provides = {}
+        with patch('subprocess.check_output', return_value=status):
+            key, = installed_identities('fixture', provides)
+        rows = [dict(package=key[0], version=key[1], architecture=key[2], provides=provides[key])]
+        matched = self.check(['alias', 'feature=2:1'], rows)
+        self.assertEqual(matched[1]['match'], 'provides')
+        self.assertEqual(matched[1]['package'], 'provider')
+        for selector in ('legacy', 'alias=5', 'feature=5', 'feature:i386'):
+            with self.assertRaises(ValueError):self.check([selector], rows)
