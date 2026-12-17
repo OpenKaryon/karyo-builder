@@ -4,14 +4,14 @@
     "path": "../../karyo-de"
   },
   "package": {
-    "name": "karyo-macos",
-    "version": "0.1.0-5+20261217.1",
+    "name": "karyo-darling",
+    "version": "0.1.0-5+20261218.1",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
-    "description": "Optional Karyo Qt launcher for Intel macOS applications",
+    "description": "Darling Launcher for the Karyo desktop",
     "section": "otherosfs",
     "depends": [
-      "karyo-macos-core (>= 0.1.0-2)",
+      "karyo-darling-core (= 0.1.0-5+20261218.1)",
       "qt6-wayland",
       "qt6-svg-plugins",
       "hicolor-icon-theme",
@@ -21,6 +21,6 @@
   },
   "build": {
     "directory": ".",
-    "component": "macos-picker-runtime"
+    "component": "darling-picker-runtime"
   }
 }

@@ -6,12 +6,17 @@ package whose install component occupies only part of a larger project:
 ```json
 "build": {
   "directory": ".",
-  "component": "macos-picker-runtime",
-  "targets": ["karyo-macos-picker", "karyo-macos-picker-test"]
+  "component": "darling-picker-runtime",
+  "targets": ["karyo-darling-picker", "karyo-darling-picker-test"]
 }
 ```
 
-Invoke that recipe with `--test-regex '^macos-picker-lifecycle$'` so the requested
+For the matching CLI component, select `karyo-darling-core` as its sole target.
+The stock recipes omit both lists to stay compatible with a full package set.
+Use the picker example above only in a test-enabled build. For a build without
+tests, omit the test executable.
+
+Invoke that picker recipe with `--test-regex '^darling-picker-lifecycle$'` so the requested
 test executables belong to the selected graph. CMake builds all transitive
 dependencies and generated translations normally. Install-component selection,
 native ELF/dependency inspection and DEB validation are unchanged. A target does

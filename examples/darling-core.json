@@ -4,18 +4,18 @@
     "path": "../../karyo-de"
   },
   "package": {
-    "name": "karyo-macos-core",
-    "version": "0.1.0-5+20261217.1",
+    "name": "karyo-darling-core",
+    "version": "0.1.0-5+20261218.1",
     "architecture": "amd64",
     "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
-    "description": "Optional ordinary-account Intel macOS launcher core for Karyo",
+    "description": "Command-line launcher for x86_64 applications through Darling",
     "section": "otherosfs",
     "depends": [
       "python3 (>= 3.10)"
     ]
   },
   "build": {
-    "directory": "integrations/macos",
-    "component": "macos-runtime"
+    "directory": ".",
+    "component": "darling-core-runtime"
   }
 }

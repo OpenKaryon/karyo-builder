@@ -29,7 +29,8 @@ def main():
     manifest=args.package.resolve(strict=True)/'manifest.json'
     package=json.loads(manifest.read_text());assert package['status']=='success'
     control=package['recipe']['resolved']['package']
-    assert control['name']=='karyo-macos-core' and control['version'] in ('0.1.0-1','0.1.0-2') and control['architecture']=='amd64'
+    expected=json.loads((Path(__file__).resolve().parents[2]/'examples/darling-core.json').read_bytes())['package']
+    assert control['name']=='karyo-darling-core' and control['version']==expected['version'] and control['architecture']=='amd64'
     artifact=package['artifact'];assert re.fullmatch(r'[A-Za-z0-9.+_~-]+[.]deb',artifact['file'])
     binary=manifest.parent/artifact['file']
     assert not binary.is_symlink() and binary.stat().st_size==artifact['bytes'] and digest(binary)==artifact['sha256']
@@ -42,31 +43,31 @@ def main():
     (context/'package.json').write_text(json.dumps(metadata,indent=2)+'\n')
     install="""import hashlib,json,struct,subprocess
 from pathlib import Path
-folder=Path('/tmp/karyo-macos-package');row=json.loads((folder/'package.json').read_text())
+folder=Path('/tmp/karyo-darling-package');row=json.loads((folder/'package.json').read_text())
 release=dict(line.split('=',1) for line in Path('/etc/os-release').read_text().splitlines() if '=' in line)
 assert all(release[key].strip('"')==value for key,value in row['distribution'].items())
 assert hashlib.sha256((folder/'core.deb').read_bytes()).hexdigest()==row['artifact']['sha256']
-subprocess.run(['dpkg','--path-include=/usr/share/doc/karyo-macos-core','--path-include=/usr/share/doc/karyo-macos-core/*','-i',str(folder/'core.deb')],check=True)
-r=subprocess.run(['dpkg','-V','karyo-macos-core'],capture_output=True,text=True,check=True)
+subprocess.run(['dpkg','--path-include=/usr/share/doc/karyo-darling-core','--path-include=/usr/share/doc/karyo-darling-core/*','-i',str(folder/'core.deb')],check=True)
+r=subprocess.run(['dpkg','-V','karyo-darling-core'],capture_output=True,text=True,check=True)
 assert not r.stdout.strip() and not r.stderr.strip()
 subprocess.run(['apt-get','check'],check=True)
 probe=Path('/usr/share/karyo-qa/macos-inspection-probe');probe.parent.mkdir(parents=True,exist_ok=True)
 probe.write_bytes(struct.pack('<8I',0xFEEDFACF,0x1000007,3,2,0,0,0,0));probe.chmod(0o755)
-r=subprocess.run(['/usr/bin/karyo-macos','--inspect',str(probe)],capture_output=True,text=True)
+r=subprocess.run(['/usr/bin/karyo-darling','--inspect',str(probe)],capture_output=True,text=True)
 assert r.returncode==1 and 'обычного пользователя' in r.stderr
-assert not Path('/root/.karyo-macos').exists()
+assert not Path('/root/.karyo-darling').exists()
 """
     (context/'install.py').write_text(install)
-    token=uuid.uuid4().hex;captured='karyo-macos-core-parent:'+token;tag='karyo-macos-core-installed:'+token
+    token=uuid.uuid4().hex;captured='karyo-darling-core-parent:'+token;tag='karyo-darling-core-installed:'+token
     subprocess.run(['docker','image','tag',actual['Id'],captured],check=True)
-    (context/'Dockerfile').write_text('ARG BASE='+captured+'\nFROM ${BASE}\nUSER root\nCOPY core.deb package.json install.py /tmp/karyo-macos-package/\nRUN python3 -I -B /tmp/karyo-macos-package/install.py\nUSER 1001:1001\n')
+    (context/'Dockerfile').write_text('ARG BASE='+captured+'\nFROM ${BASE}\nUSER root\nCOPY core.deb package.json install.py /tmp/karyo-darling-package/\nRUN python3 -I -B /tmp/karyo-darling-package/install.py\nUSER 1001:1001\n')
     report={'base_image':actual['Id'],'parent_receipt_sha256':digest(parent_path),'package':metadata,
         'actor_sha256':digest(actor),'driver_sha256':digest(Path(__file__)),'install_sha256':digest(context/'install.py')}
     (output/'progress.json').write_text(json.dumps(report,indent=2)+'\n')
     with (output/'build.log').open('wb') as log:
         subprocess.run(['docker','build','--network','none','-t',tag,str(context)],check=True,stdout=log,stderr=subprocess.STDOUT,timeout=120)
     installed=subprocess.check_output(['docker','image','inspect',tag,'--format','{{.Id}}'],text=True).strip()
-    name='karyo-macos-core-'+token
+    name='karyo-darling-core-'+token
     try:
         with (output/'native.log').open('wb') as log:
             result=subprocess.run(['docker','run','--rm','--name',name,'--network','none','--read-only',
@@ -81,7 +82,7 @@ assert not Path('/root/.karyo-macos').exists()
     assert result.returncode==0,'Installed macOS core check failed; see retained native logs'
     native=json.loads((output/'native-acceptance.json').read_text())
     assert native['uid']==1001 and native['package_version']==control['version']
-    assert native['accepted'] and native['fixture_only'] and not native['darling_runtime_proven'] and len(native['checks'])==(12 if control['version']=='0.1.0-2' else 10)
+    assert native['accepted'] and native['fixture_only'] and not native['darling_runtime_proven'] and len(native['checks'])==12
     report.update(installed_image=installed,native=native,accepted=True,
         native_receipt_sha256=digest(output/'native-acceptance.json'))
     (output/'acceptance.json').write_text(json.dumps(report,indent=2)+'\n')

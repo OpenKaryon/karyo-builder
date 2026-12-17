@@ -14,11 +14,12 @@ import uuid
 def digest(path):return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def package(folder,name,versions,context,filename):
+def package(folder,name,context,filename):
+    expected=json.loads((Path(__file__).resolve().parents[2]/'examples'/(name.removeprefix('karyo-')+'.json')).read_bytes())['package']
     manifest=folder.resolve(strict=True)/'manifest.json';row=json.loads(manifest.read_text())
     assert row['status']=='success'
     control=row['recipe']['resolved']['package']
-    assert control['name']==name and control['version'] in versions and control['architecture']=='amd64'
+    assert control['name']==name and control['version']==expected['version'] and control['architecture']=='amd64'
     artifact=row['artifact'];assert re.fullmatch(r'[A-Za-z0-9.+_~-]+[.]deb',artifact['file'])
     binary=manifest.parent/artifact['file']
     assert not binary.is_symlink() and binary.stat().st_size==artifact['bytes'] and digest(binary)==artifact['sha256']
@@ -39,8 +40,8 @@ def main():
     assert image['Id']==parent['installed_image'] and image['Os']=='linux' and image['Architecture']=='amd64'
     output=args.output.resolve();output.mkdir(parents=True,exist_ok=False)
     context=output/'image';context.mkdir();actors=output/'actors';actors.mkdir()
-    packages={'core':package(args.core_package,'karyo-macos-core',('0.1.0-2',),context,'core.deb'),
-              'picker':package(args.picker_package,'karyo-macos',('0.1.0-1','0.1.0-2'),context,'picker.deb')}
+    packages={'core':package(args.core_package,'karyo-darling-core',context,'core.deb'),
+              'picker':package(args.picker_package,'karyo-darling',context,'picker.deb')}
     assert packages['core']['source']==packages['picker']['source']
     assert packages['core']['distribution']==packages['picker']['distribution']
     (context/'package.json').write_text(json.dumps(packages,indent=2)+'\n')
@@ -49,9 +50,9 @@ def main():
     shutil.copyfile(source/'integrations/compositor/tests/caption-buttons.py',actors/'caption-buttons.py')
     shutil.copyfile(source/'shell/protocols/wlr-foreign-toplevel-management-unstable-v1.xml',actors/'wlr-icons.xml')
     shutil.copyfile(Path(__file__).with_name('macos-picker-install.py'),context/'install.py')
-    token=uuid.uuid4().hex;captured='karyo-macos-picker-parent:'+token;tag='karyo-macos-picker-installed:'+token
+    token=uuid.uuid4().hex;captured='karyo-darling-picker-parent:'+token;tag='karyo-darling-picker-installed:'+token
     subprocess.run(['docker','image','tag',image['Id'],captured],check=True)
-    (context/'Dockerfile').write_text('ARG BASE='+captured+'\nFROM ${BASE}\nUSER root\nCOPY core.deb picker.deb package.json install.py /tmp/karyo-macos-gui/\nRUN python3 -I -B /tmp/karyo-macos-gui/install.py\nUSER 1001:1001\n')
+    (context/'Dockerfile').write_text('ARG BASE='+captured+'\nFROM ${BASE}\nUSER root\nCOPY core.deb picker.deb package.json install.py /tmp/karyo-darling-gui/\nRUN python3 -I -B /tmp/karyo-darling-gui/install.py\nUSER 1001:1001\n')
     report={'base_image':image['Id'],'parent_receipt_sha256':digest(parent_path),'packages':packages,
         'actor_inputs':{p.name:digest(p) for p in actors.iterdir()},'driver_sha256':digest(Path(__file__)),
         'install_helper_sha256':digest(context/'install.py')}
@@ -64,7 +65,7 @@ def main():
     assert proof['packages']==packages and proof['user_data_unchanged'] and proof['windows_defaults_unchanged'] and proof['directory_default_unchanged']
     report.update(installed_image=installed,install_proof=proof)
     (output/'progress.json').write_text(json.dumps(report,indent=2)+'\n')
-    name='karyo-macos-picker-'+token
+    name='karyo-darling-picker-'+token
     try:
         with (output/'native.log').open('wb') as log:
             result=subprocess.run(['docker','run','--rm','--name',name,'--network','none','--read-only','--user','1001:1001',
