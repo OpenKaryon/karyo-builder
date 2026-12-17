@@ -9,7 +9,7 @@ import tempfile
 import unittest
 
 from karyo_builder.distribution_inputs import encoded, fetch_distribution, sha256, verify_inputs
-from karyo_builder.distribution_prepare import prepare_distribution
+from karyo_builder.distribution_prepare import prepare_distribution, export_seeds
 from karyo_builder.repository import file_inventory
 from karyo_builder.repository_recipe import capture_recipe
 
@@ -43,8 +43,8 @@ class DistributionCompilerTest(unittest.TestCase):
             'Maintainer: Example Fixture <fixture@example.invalid>\nDescription: neutral input fixture\n')
         command('dpkg-deb', '--build', str(package), str(project / 'packages/example-tool_1.0_all.deb'))
         control = package / 'DEBIAN/control'
-        control.write_text(control.read_text().replace('example-tool','karyo-linux-composition').replace('Version: 1.0','Version: 0.1.0-2'))
-        command('dpkg-deb', '--build', str(package), str(project / 'packages/karyo-linux-composition_0.1.0-2_all.deb'))
+        control.write_text(control.read_text().replace('example-tool','karyo-linux-composition').replace('Version: 1.0','Version: 0.1.0-3'))
+        command('dpkg-deb', '--build', str(package), str(project / 'packages/karyo-linux-composition_0.1.0-3_all.deb'))
         value = {'schema': 1, 'system': {'name': 'Example', 'version': '0.2.0',
                  'base': {'repository': str(source), 'ref': 'main', 'recipe': 'image.json'}},
                  'users': [{'id': 'owner', 'account': {'installer': True}, 'workspaces': [
@@ -60,7 +60,7 @@ class DistributionCompilerTest(unittest.TestCase):
         secrets.chmod(0o600)
         return configuration, secrets, source
 
-    def test_one_yaml_captures_source_and_compiles_only_selected_secrets(self):
+    def test_seeds_are_exported_separately_and_never_placed_in_the_build(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             configuration, secrets, source = self.fixture(root)
@@ -81,17 +81,25 @@ class DistributionCompilerTest(unittest.TestCase):
             self.assertEqual(json.loads((output / 'build.json').read_bytes())['revision'], original_revision)
             image = json.loads((output / 'image.json').read_bytes())
             self.assertEqual(image['packages'].count('example-tool=1.0'), 1)
-            self.assertIn('karyo-linux-composition=0.1.0-2', image['packages'])
+            self.assertIn('karyo-linux-composition=0.1.0-3', image['packages'])
             plan = output / 'overlay/includes.chroot/etc/karyo-linux/composition'
-            self.assertEqual((plan / 'payload/file-0').read_text(), 'SYNTHETIC_SELECTED')
+            self.assertFalse((plan / 'payload/file-0').exists())
+            self.assertTrue(json.loads((plan / 'plan.json').read_bytes())['files'][0]['external'])
+            self.assertFalse(any(b'SYNTHETIC_SELECTED' in path.read_bytes()
+                                 for folder in (fetched, output) for path in folder.rglob('*') if path.is_file()))
             self.assertNotIn('secret', (plan / 'plan.json').read_text())
             self.assertFalse(any(b'SYNTHETIC_IGNORED' in path.read_bytes() for path in output.rglob('*') if path.is_file()))
             self.assertEqual(output.stat().st_mode & 0o777, 0o700)
             for path in ('overlay/includes.chroot', 'overlay/includes.chroot/etc', 'overlay/includes.chroot/etc/karyo-linux'):
                 self.assertEqual((output / path).stat().st_mode & 0o777, 0o755)
             self.assertEqual(plan.stat().st_mode & 0o777, 0o700)
-            self.assertEqual((plan / 'payload').stat().st_mode & 0o777, 0o700)
-            self.assertEqual((plan / 'payload/file-0').stat().st_mode & 0o777, 0o600)
+            external = root / 'separate'
+            self.assertEqual(export_seeds(configuration, secrets, external)['files'], 1)
+            self.assertEqual((external/'file-0').read_text(), 'SYNTHETIC_SELECTED')
+            self.assertEqual(external.stat().st_mode & 0o777, 0o700)
+            self.assertEqual((external/'file-0').stat().st_mode & 0o777, 0o600)
+            self.assertEqual(set(p.name for p in external.iterdir()), {'file-0','binding.json'})
+            self.assertNotIn('SYNTHETIC', (external/'binding.json').read_text())
 
     def test_changed_configuration_or_package_requires_fresh_capture(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -142,7 +150,7 @@ class DistributionCompilerTest(unittest.TestCase):
             shutil.move(packages/'example-tool_1.0_all.deb',pool/'example-tool_1.0_all.deb')
             binary = root / 'binary'
             control = binary/'DEBIAN/control'
-            control.write_text(control.read_text().replace('karyo-linux-composition','example-extra').replace('Version: 0.1.0-2','Version: 1.0'))
+            control.write_text(control.read_text().replace('karyo-linux-composition','example-extra').replace('Version: 0.1.0-3','Version: 1.0'))
             command('dpkg-deb','--build',str(binary),str(pool/'example-extra_1.0_all.deb'))
             source = pool/'example-source_1.0.tar.xz';source.write_bytes(b'checksummed source fixture')
             (pool/'example-source_1.0.dsc').write_text('Format: 3.0 (native)\nSource: example-source\nVersion: 1.0\nChecksums-Sha256:\n '+

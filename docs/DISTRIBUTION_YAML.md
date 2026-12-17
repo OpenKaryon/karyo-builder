@@ -24,10 +24,21 @@ The completed `capture.json` digest selects the input cohort for preparation.
 `karyo-builder prepare distro.yaml --inputs /srv/work/inputs
 --inputs-sha256 <digest> --secrets /srv/private/secrets.yaml --output /srv/work/prepared`
 creates the internal image/repository recipes and root-private composition overlay.
-Omit `--secrets` when no file references require it. Preparation verifies the
-original configuration and package inventory, deduplicates package selections and
-preserves base version pins. Only explicitly referenced secret fields enter the
-payload; the entire secrets file and account passwords are never copied.
+The optional secrets argument validates references only. Omit it on build hosts.
+The overlay contains literal text and JSON, so never use literal values for
+credentials. Confidential file references become numbered external slots with
+no secret values or hashes on the medium. Public recipes reject these slots.
+
+On a separate trusted Linux system run the following command as root with the
+same composition and an empty destination on separate protected storage.
+
+    karyo-builder export-seeds distro.yaml --secrets /srv/private/secrets.yaml --output /run/seeds
+
+This explicit export contains plaintext selected files. Keep it outside Git,
+build trees, media, backups and logs. Transfer securely to a private volatile
+directory on the installed system and pass --seed-directory to the composition
+command. The binding checks plan identity, not authenticity. Use trusted storage
+and remove the export after provisioning. Never distribute it with an ISO.
 
 Both stages retain closed 0700 work directories and print counts rather than
 configuration data. Fetch uses an isolated APT state and the normal `_apt` sandbox;
@@ -54,7 +65,7 @@ the complete pool and DSC closures are retained. Snapshot binaries are available
 to the solver; unrelated binaries are not automatically added to the install set.
 
 The generated runtime plan requires the compatible `karyo-linux-composition`
-package in the captured cohort before preparing any secret payload. Runtime
+package in the captured cohort before preparing the workspace plan. Runtime
 application and the final signed repository/image stages are separate from
 fetch/prepare; generating plans does not create accounts or claim an installable
 ISO. Existing low-level package/repository/image commands remain supported. All

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile frozen YAML inputs into internal image, archive and runtime plans."""
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -9,7 +10,7 @@ import shutil
 from .apt_sources import Catalog, install
 from .configuration_yaml import read_yaml
 from .distribution_inputs import encoded, outside_git, sha256, verify_inputs, write
-from .distribution_recipe import application_role
+from .distribution_recipe import application_role, load_distribution
 from .image_recipe import parse_image_recipe
 
 
@@ -35,7 +36,7 @@ def file_data(entry, secrets):
     return result
 
 
-def runtime_plan(value, root, secrets):
+def runtime_plan(value, root=None, secrets=None):
     """Passwords are chosen on the installed system, never rendered into media."""
     plan = {'schema': 1, 'users': copy.deepcopy(value['users']), 'files': [],
             'application_visibility': {'hidden_launchers': value['system']['hidden_launchers'],
@@ -47,14 +48,51 @@ def runtime_plan(value, root, secrets):
             workspace['application_role'] = application_role(user['id'], workspace['id'])
     for index, entry in enumerate(value['files']):
         filename = 'file-' + str(index)
-        data = file_data(entry, secrets)
-        if len(data) > 1024 * 1024:
-            raise ValueError('Provisioned file exceeds its limit')
-        write(root / 'payload' / filename, data)
-        plan['files'].append({**{key: entry[key] for key in ('user', 'workspace', 'target')},
-                              'payload': filename})
-    write(root / 'plan.json', encoded(plan))
+        binding = {key: entry[key] for key in ('user', 'workspace', 'target')}
+        binding['payload'] = filename
+        if 'secret' in entry['value']:
+            if not value['confidential']:
+                raise ValueError('Public images cannot request external credentials')
+            binding['external'] = True
+            if secrets is not None:
+                # The compatibility option verifies availability only.
+                checked_data(entry, secrets)
+        elif root is not None:
+            write(root / 'payload' / filename, checked_data(entry, {}))
+        plan['files'].append(binding)
+    if root is not None:
+        write(root / 'plan.json', encoded(plan))
     return plan
+
+
+def checked_data(entry, secrets):
+    data = file_data(entry, secrets)
+    if len(data) > 1024 * 1024:
+        raise ValueError('Provisioned file exceeds its limit')
+    return data
+
+
+def export_seeds(configuration, secrets_path, destination):
+    """Separate operator action. No image, capture or archive path is used."""
+    if os.name != 'posix' or os.geteuid() != 0:
+        raise ValueError('Export requires a private root filesystem')
+    value, _ = load_distribution(configuration)
+    if not value['confidential']:
+        raise ValueError('Public installations cannot export seeds')
+    plan = runtime_plan(value)
+    selected = [(binding['payload'], entry) for binding, entry in zip(plan['files'], value['files'])
+                if binding.get('external')]
+    if not selected:
+        raise ValueError('No external files are declared')
+    secrets = read_yaml(secrets_path, private=True)[0]
+    directory = outside_git(destination)
+    directory.mkdir(mode=0o700)
+    for name, entry in selected:
+        write(directory / name, checked_data(entry, secrets))
+    canonical = (json.dumps(plan, sort_keys=True, ensure_ascii=False) + '\n').encode()
+    write(directory / 'binding.json', encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(),
+                                               'files': [name for name, _ in selected]}))
+    return {'status': 'exported', 'files': len(selected)}
 
 
 def copy_inputs(source, target, records):
@@ -78,10 +116,12 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
         raise ValueError('Distribution preparation requires the separate root Linux build environment')
     source = Path(inputs).resolve(strict=True)
     value, record = verify_inputs(configuration, source, expected)
-    if not any(item['package']=='karyo-linux-composition' and item['version']=='0.1.0-2'
+    if not any(item['package']=='karyo-linux-composition' and item['version']=='0.1.0-3'
                for item in record['packages']):
         raise ValueError('Capture the compatible composition runtime package before preparing media')
-    secrets = read_yaml(secrets_path, private=True)[0] if secrets_path else {}
+    if secrets_path and not value['confidential']:
+        raise ValueError('Public installations cannot use a secrets file')
+    secrets = read_yaml(secrets_path, private=True)[0] if secrets_path else None
     root = outside_git(destination)
     if root.is_relative_to(source) or source.is_relative_to(root):
         raise ValueError('Prepared and fetched inputs need separate directories')

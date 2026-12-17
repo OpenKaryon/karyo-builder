@@ -214,7 +214,11 @@ def main():
         else:
             configuration.add_argument('--inputs', required=True, help='Completed fetch directory')
             configuration.add_argument('--inputs-sha256', required=True, help='Reviewed SHA256 of capture.json')
-            configuration.add_argument('--secrets', help='Explicit private YAML; only referenced fields enter the payload')
+            configuration.add_argument('--secrets', help='Optional offline validation only. Use export-seeds separately after installation.')
+    seeds = subcommands.add_parser('export-seeds', help='Export external files separately from image construction')
+    seeds.add_argument('configuration')
+    seeds.add_argument('--secrets', required=True)
+    seeds.add_argument('--output', required=True, help='Fresh private directory on a separate filesystem')
     distribution = subcommands.add_parser('build', help='Build one YAML through capture, signing and native image stages')
     distribution.add_argument('configuration')
     distribution.add_argument('--workspace', required=True, help='Fresh private retained job directory outside Git')
@@ -303,6 +307,10 @@ def main():
     view.add_argument("--output", required=True)
     args = parser.parse_args()
     try:
+        if args.stage == 'export-seeds':
+            from .distribution_prepare import export_seeds
+            print(json.dumps(export_seeds(args.configuration, args.secrets, args.output)))
+            return 0
         if args.stage == 'build':
             from .distribution_build import build_distribution
             print(json.dumps(build_distribution(args)))

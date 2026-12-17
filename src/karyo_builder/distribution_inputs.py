@@ -48,7 +48,7 @@ def run(argv):
 def selections(value, base):
     """One system package database, with a single exact version per architecture."""
     chosen = {}
-    requested = [*base['packages'], *value['packages']['install'], *value['packages']['require_local'], 'karyo-linux-composition=0.1.0-2']
+    requested = [*base['packages'], *value['packages']['install'], *value['packages']['require_local'], 'karyo-linux-composition=0.1.0-3']
     requested.extend(item for user in value['users'] for workspace in user['workspaces']
                      for item in workspace['applications'])
     requested.extend(item['package'] for item in value['extensions'])
