@@ -14,7 +14,7 @@ from . import __version__
 from .cli import command, sha256
 from .image_recipe import image_filename, parse_image_recipe
 from .architectures import foreign_architectures
-from .image_inputs import resolved_inputs
+from .image_inputs import resolved_inputs, verify_media_access
 from .image_packages import package_plan, reconcile
 from .image_size import image_size_report
 from .repository import file_inventory
@@ -105,6 +105,11 @@ def capture_configuration(source, reference, directory, destination):
             raise ValueError('Initial image configuration supports regular files and directories only')
         tar.extractall(destination, filter='data')
     config = destination / directory
+    # tarfile's data filter deliberately leaves directory modes to umask.
+    # Normalize only the public Git configuration, before any overlay merge.
+    for path in config.rglob('*'):
+        if path.is_dir():
+            path.chmod(0o755)
     if not config.is_dir() or any(p.name not in ('includes.chroot', 'hooks', 'bootloaders', 'rootfs') for p in config.iterdir()):
         raise ValueError('Image configuration may provide includes.chroot, hooks, bootloaders and rootfs only')
     return config, {'revision': revision, 'archive_sha256': sha256(archive), 'directory': directory}
@@ -126,6 +131,14 @@ def live_build_arguments(recipe):
         '--iso-publisher', 'Karyo Linux', '--iso-volume', 'KARYO_LINUX', '--checksums', 'sha256',
         '--cache', 'true', '--cache-indices', 'true', '--cache-packages', 'true',
         '--apt-indices', 'false', '--apt-source-archives', 'false']
+
+
+def run_image_stage(arguments, build, log):
+    # live-build copies includes with rsync without --perms. The inherited
+    # mask also controls the chroot root itself. Keep the parent process mask
+    # and the private work directory unchanged, including on failure.
+    subprocess.run(arguments, cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT,
+                   umask=0o022)
 
 
 def build_image(args):
@@ -175,7 +188,7 @@ def build_image(args):
         build.mkdir()
         arguments = live_build_arguments(recipe)
         with (result / 'build.log').open('wb') as log:
-            subprocess.run(arguments, cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+            run_image_stage(arguments, build, log)
             shutil.copytree(config, build / 'config', dirs_exist_ok=True)
             lists = build / 'config/package-lists'
             lists.mkdir(exist_ok=True)
@@ -192,6 +205,8 @@ def build_image(args):
                 'deb [signed-by=/etc/apt/trusted.gpg.d/karyo.key.chroot.gpg] file://' +
                 archive + ' trixie ' + component + '\n')
             shutil.copyfile(captured / 'repository/archive-keyring.gpg', archives / 'karyo.key.chroot')
+            for name in ('karyo.list.chroot', 'karyo.key.chroot'):
+                (archives / name).chmod(0o644)
             # The runtime source is the exact archive carried by the image,
             # never a build-machine path or an invented public update server.
             # A .list.binary is also applied to live-build's temporary installer
@@ -204,11 +219,12 @@ def build_image(args):
             # never change the image-build host's dpkg configuration.
             foreign = foreign_architectures(recipe)
             if foreign:
-                subprocess.run(['lb', 'bootstrap'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+                run_image_stage(['lb', 'bootstrap'], build, log)
                 for architecture in foreign:
-                    subprocess.run(['chroot', str(build / 'chroot'), 'dpkg', '--add-architecture', architecture],
-                                   check=True, stdout=log, stderr=subprocess.STDOUT)
-            subprocess.run(['lb', 'build'], cwd=build, check=True, stdout=log, stderr=subprocess.STDOUT)
+                    run_image_stage(['chroot', str(build / 'chroot'), 'dpkg', '--add-architecture',
+                                     architecture], build, log)
+            run_image_stage(['lb', 'build'], build, log)
+        verify_media_access(build / 'binary/live/filesystem.squashfs', captured / 'repository')
         input_record = resolved_inputs(build, captured / 'repository')
         matches = reconcile(plan['selectors'], input_record['installed'], recipe['architecture'])
         input_path = result / 'resolved_inputs.json'

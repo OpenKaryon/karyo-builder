@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import unittest
@@ -27,7 +28,13 @@ class ImageConfigurationTest(unittest.TestCase):
                 'commit', '-m', 'Capture fixture\n\nCo-Authored-By: Codex <noreply@openai.com>')
             revision = git('rev-parse', 'HEAD').stdout.strip()
             (config / 'excludes').write_text('uncommitted-edit\n')
-            captured, binding = capture_configuration(source, 'HEAD', 'live/preview', root / 'captured')
+            previous = os.umask(0o077)
+            try:
+                captured, binding = capture_configuration(source, 'HEAD', 'live/preview', root / 'captured')
+                if os.name == 'posix':
+                    self.assertEqual((captured/'rootfs').stat().st_mode & 0o777, 0o755)
+            finally:
+                os.umask(previous)
             self.assertEqual(binding['revision'], revision)
             self.assertEqual((captured / 'rootfs/excludes').read_text(), exclusions)
             self.assertEqual(len(binding['archive_sha256']), 64)

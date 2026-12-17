@@ -70,6 +70,47 @@ class PrivateOverlayTest(unittest.TestCase):
             finally:
                 os.umask(previous)
 
+    @unittest.skipUnless(os.name == 'posix', 'native build modes')
+    def test_native_copy_stage_does_not_inherit_the_output_mask(self):
+        from karyo_builder.image import run_image_stage
+        import sys
+        previous = os.umask(0o077)
+        try:
+            with (self.root/'log').open('wb') as log:
+                run_image_stage([sys.executable, '-c',
+                    'import os; os.mkdir("chroot"); open("key", "x").close(); '
+                    'os.open("private", os.O_WRONLY | os.O_CREAT, 0o600)'], self.root, log)
+            self.assertEqual(os.umask(0o077), 0o077)
+            for name, mode in [('chroot', 0o755), ('key', 0o644), ('private', 0o600), ('log', 0o600)]:
+                self.assertEqual(stat.S_IMODE((self.root/name).stat().st_mode), mode)
+        finally:
+            os.umask(previous)
+
+    def test_media_access_is_checked_on_the_shipped_tree(self):
+        from karyo_builder.image_inputs import verify_media_access
+        from unittest.mock import patch
+        repository = self.root/'repository'
+        repository.mkdir()
+        (repository/'payload').write_bytes(b'package')
+        files = ['etc/apt/sources.list.d/karyo-media.sources',
+                 'usr/share/keyrings/karyo-archive.gpg', 'opt/karyo/archive/payload']
+        tree = {'squashfs-root/' + name: '-rw-r--r--' for name in files}
+        for name in files:
+            for parent in Path(name).parents:
+                tree[(Path('squashfs-root')/parent).as_posix()] = 'drwxr-xr-x'
+        listing = '\n'.join(f'{mode} 0/0 4 2026-01-01 11:30 {path}' for path, mode in tree.items())
+        with patch('karyo_builder.image_inputs.subprocess.check_output') as command:
+            command.return_value = listing
+            verify_media_access('filesystem.squashfs', repository)
+            self.assertEqual(command.call_args.args[0][:3], ['unsquashfs', '-lln', 'filesystem.squashfs'])
+            for bad in (listing.replace('0/0', '1/1', 1),
+                        listing.replace('-rw-r--r--', '-rw-------', 1),
+                        listing.replace('drwxr-xr-x', 'drwx------', 1),
+                        listing.split('\n', 1)[1]):
+                command.return_value = bad
+                with self.assertRaises(ValueError):
+                    verify_media_access('filesystem.squashfs', repository)
+
     def test_base_file_cannot_be_overwritten(self):
         base = self.root / 'configuration'
         target = base / self.secret.relative_to(self.source)

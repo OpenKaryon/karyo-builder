@@ -2,6 +2,7 @@
 """Bind the shipped package set to exact native APT/cache binary inputs."""
 from email.parser import Parser
 import hashlib
+import os
 from pathlib import Path
 import subprocess
 
@@ -17,6 +18,34 @@ def binary_identity(path):
     if len(values) != 3 or any(not value or '\n' in value for value in values):
         raise ValueError('Invalid native binary identity: ' + path.name)
     return tuple(values)
+
+
+def verify_media_access(filesystem, repository):
+    """Reject a final filesystem whose signed media tree is inaccessible to APT."""
+    archive = Path('opt/karyo/archive')
+    source = Path('etc/apt/sources.list.d/karyo-media.sources')
+    key = Path('usr/share/keyrings/karyo-archive.gpg')
+    files = {source, key}
+    files.update(archive / path.relative_to(repository) for path in repository.rglob('*') if path.is_file())
+    required = {path: '-rw-r--r--' for path in files}
+    for path in files:
+        for parent in path.parents:
+            required[parent] = 'drwxr-xr-x'
+    # Listing the image itself includes parent permissions, even for the root.
+    # Extracting and statting a copy could apply the caller's mask a second time.
+    listing = subprocess.check_output(
+        ['unsquashfs', '-lln', str(filesystem), str(source), str(key), str(archive)],
+        env={**os.environ, 'LC_ALL': 'C'}, text=True)
+    for line in listing.splitlines():
+        fields = line.split(maxsplit=5)
+        if len(fields) != 6:
+            raise ValueError('Invalid media filesystem listing')
+        path = Path(fields[5]).relative_to('squashfs-root')
+        mode = required.pop(path, None)
+        if mode is None or fields[0] != mode or fields[1] != '0/0':
+            raise ValueError('Unexpected media path, owner or permissions in SquashFS: ' + str(path))
+    if required:
+        raise ValueError('Missing media path in SquashFS: ' + str(min(required)))
 
 
 def installed_identities(squashfs, provides=None):
