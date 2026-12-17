@@ -168,6 +168,10 @@ def validate_distribution(data):
     if not isinstance(repositories,list) or len(repositories)>32:
         raise ValueError('Too many distribution repositories')
     repository_ids=set();owned_packages=set()
+    sources = {'karyo-media.sources', 'karyo.sources', 'debian.sources'}
+    keyrings = {'/usr/share/keyrings/' + name for name in (
+        'karyo-archive.gpg', 'karyo-archive-keyring.gpg', 'karyo-archive-keyring.asc',
+        'debian-archive-keyring.gpg')}
     for row in repositories:
         mapping(row,('id','uri','suite','components','packages','key'),('source_file','keyring','runtime_source'))
         if row.setdefault('runtime_source','managed') not in ('managed','package'):
@@ -206,6 +210,17 @@ def validate_distribution(data):
             raise ValueError('Repository source filename is invalid')
         if 'keyring' in row and (not isinstance(row['keyring'],str) or not re.fullmatch(r'/usr/share/keyrings/[a-z0-9][a-z0-9_.-]*\.(?:gpg|asc)',row['keyring'])):
             raise ValueError('Repository keyring path is invalid')
+        source = row.get('source_file', row['id'] + '.sources')
+        if source in sources:
+            raise ValueError('Reserved or duplicate repository source_file')
+        sources.add(source)
+        # Remote key encoding is unknown until fetch. Reserve both possible
+        # default filenames so validation cannot depend on the response.
+        possible = {row['keyring']} if 'keyring' in row else {
+            '/usr/share/keyrings/' + row['id'] + suffix for suffix in ('.gpg', '.asc')}
+        if keyrings.intersection(possible):
+            raise ValueError('Reserved or duplicate repository keyring')
+        keyrings.update(possible)
     users=value['users']
     if not isinstance(users,list) or not 1<=len(users)<=16:
         raise ValueError('Distribution requires a bounded user list')
@@ -255,20 +270,27 @@ def validate_distribution(data):
             workspace.setdefault('catalog','inherit')
             if workspace['catalog'] not in ('inherit','selected'):
                 raise ValueError('Workspace catalog must inherit or select explicit application packages')
-            workspace['desktops']=strings(workspace.get('desktops',['Desktop 1']),label,maximum=32,empty=False)
+            workspace['desktops']=strings(workspace.get('desktops',['Desktop 1']),
+                lambda name: label(name, caption=True), maximum=32, empty=False)
             scopes[(user['id'],workspace['id'])]=workspace
     if installer_count!=1:raise ValueError('Exactly one person must bind to the installer account')
     if len(scopes)>32:raise ValueError('Distribution supports at most 32 workspace menu roles')
     files=value.setdefault('files',[]);targets=set()
     if not isinstance(files,list) or len(files)>512:raise ValueError('Invalid distribution file list')
-    for entry in files:
+    reserved = '.config/karyo/desktops.json'
+    destinations = {scope: {reserved: 'workspace.desktops'} for scope in scopes}
+    for index, entry in enumerate(files):
         mapping(entry,('user','workspace','target','value'))
         identifier(entry['user']);identifier(entry['workspace'])
         scope=(entry['user'],entry['workspace'])
         if scope not in scopes:raise ValueError('File destination requires a declared workspace')
-        relative(entry['target']);identity=(*scope,entry['target'])
-        if identity in targets:raise ValueError('Duplicate provisioned file destination')
-        targets.add(identity)
+        target = relative(entry['target'])
+        field = f'files[{index}].target'
+        for other, source in destinations[scope].items():
+            if target == other or target.startswith(other + '/') or other.startswith(target + '/'):
+                raise ValueError(f'Conflicting file destinations: {field} and {source}')
+        destinations[scope][target] = field
+        targets.add((*scope, target))
         data=mapping(entry['value'],(),('text','json','secret','encoding'))
         if len(set(data)&{'text','json','secret'})!=1:raise ValueError('Choose one provisioned file data source')
         if 'text' in data and not isinstance(data['text'],str):raise ValueError('Literal file content must be text')
