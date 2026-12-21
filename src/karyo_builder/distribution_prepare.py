@@ -45,6 +45,9 @@ def runtime_plan(value, root=None, secrets=None):
             'extensions': copy.deepcopy(value['extensions'])}
     for user in plan['users']:
         for workspace in user['workspaces']:
+            # Older installers must reject a protected plan in its entirety.
+            if 'vpn_chain' in workspace:
+                plan['schema'] = 2
             workspace['application_role'] = application_role(user['id'], workspace['id'])
     for index, entry in enumerate(value['files']):
         filename = 'file-' + str(index)

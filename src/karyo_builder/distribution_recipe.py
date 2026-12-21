@@ -35,6 +35,23 @@ def identifier(value):
     return value
 
 
+def vpn_chain(value):
+    """Match the desktop owner's policy before producing an installation plan."""
+    mapping(value, ('outer', 'inner', 'exit_group'), ('outer_loss',))
+    for key in ('outer', 'inner'):
+        name = value[key]
+        if (not isinstance(name, str) or len(name) > 160
+                or not re.fullmatch(r'[a-z][a-z0-9]*(?:\.[A-Za-z][A-Za-z0-9_-]*){2,7}', name)):
+            raise ValueError('Invalid installed VPN service identifier')
+    if value['outer'] == value['inner']:
+        raise ValueError('VPN chain services must be distinct')
+    group = value['exit_group']
+    if not isinstance(group, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._:-]{0,127}', group):
+        raise ValueError('Invalid routing group identifier')
+    if value.setdefault('outer_loss', 'block') not in ('block', 'direct-inner-only'):
+        raise ValueError('Invalid VPN loss policy')
+
+
 def account_name(value):
     identifier(value)
     if value in ('root','user','nobody'):
@@ -245,7 +262,9 @@ def validate_distribution(data):
         if not isinstance(workspaces,list) or not 1<=len(workspaces)<=32:raise ValueError('Invalid workspace list')
         workspace_ids=set();work_count=0
         for index, workspace in enumerate(workspaces):
-            mapping(workspace,('id','title'),('account','password','home_encryption','on_leave','workstation','applications','desktops','catalog'))
+            mapping(workspace,('id','title'),('account','password','home_encryption','on_leave','workstation','applications','desktops','catalog','vpn_chain'))
+            if 'vpn_chain' in workspace:
+                vpn_chain(workspace['vpn_chain'])
             identifier(workspace['id']);workspace['title']=label(workspace['title'],caption=True)
             if workspace['id'] in workspace_ids:raise ValueError('Duplicate workspace identifier')
             workspace_ids.add(workspace['id'])

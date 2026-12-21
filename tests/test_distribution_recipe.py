@@ -13,6 +13,36 @@ def configuration():
 
 
 class DistributionRecipeTest(unittest.TestCase):
+    def test_chain_is_opt_in_and_requires_an_aware_consumer(self):
+        from karyo_builder.distribution_prepare import runtime_plan
+
+        value = configuration()
+        def compile_plan():
+            return runtime_plan(parse_distribution(json.dumps(value).encode()))
+
+        self.assertEqual(compile_plan()['schema'], 1)
+        chain = dict(outer='org.example.Outer', inner='org.example.Inner', exit_group='egress-1')
+        value['users'][0]['workspaces'][1]['vpn_chain'] = chain
+        plan = compile_plan()
+        self.assertEqual(plan['schema'], 2)
+        primary, child = plan['users'][0]['workspaces']
+        self.assertNotIn('vpn_chain', primary)
+        self.assertEqual(child['vpn_chain'], dict(chain, outer_loss='block'))
+        chain['outer_loss'] = 'direct-inner-only'
+        self.assertEqual(compile_plan()['users'][0]['workspaces'][1]['vpn_chain'], chain)
+
+    def test_invalid_chain_cannot_be_ignored(self):
+        valid = dict(outer='org.example.Outer', inner='org.example.Inner', exit_group='group')
+        changes = [dict(inner=valid['outer']), dict(exit_group='*'), dict(exit_group='x' * 129),
+                   dict(inner='/usr/bin/tool'), dict(inner=None), dict(outer='x.y'),
+                   dict(outer_loss='direct'), dict(outer_loss=None), dict(outer_loss=True),
+                   dict(arguments=['--option']), dict(exit_group='group/../other')]
+        for chain in [None, False, [], {}, *[dict(valid, **change) for change in changes]]:
+            value = configuration()
+            value['users'][0]['workspaces'][0]['vpn_chain'] = chain
+            with self.subTest(chain=chain), self.assertRaises(ValueError):
+                parse_distribution(json.dumps(value).encode())
+
     def test_repository_runtime_source_owner_is_explicit(self):
         value=configuration()
         value['repositories']=[{'id':'tools','uri':'https://packages.example.invalid/tools',

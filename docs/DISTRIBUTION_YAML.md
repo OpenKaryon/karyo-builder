@@ -131,3 +131,26 @@ state must use supported package handlers; do not clone machine/device identitie
 The example uses a neutral placeholder base source and no real credentials or
 service composition. A private profile, secret values, internal endpoints and
 provider-specific declarations must not be copied into public examples or tests.
+
+## Optional workspace VPN chain
+
+An individual workspace can declare a two-stage network policy. Use installed
+declaration IDs for the outer worker and inner service and an exact routing
+group ID. Credentials, command lines and peer addresses do not belong here.
+
+```yaml
+vpn_chain:
+  outer: org.example.Outer
+  inner: org.example.Inner
+  exit_group: egress-1
+  outer_loss: block
+```
+
+Omitting `outer_loss` selects `block`. The only alternative,
+`direct-inner-only`, permits the inner service to reconnect directly after
+outer loss. Applications still require the selected exit group.
+
+Recipes without this field retain runtime plan version 1. A chain requires
+plan version 2 so older consumers reject the plan before provisioning.
+This is a recipe and plan feature under development. Do not deploy it until
+both the installer and desktop owner support the protected lifecycle.
