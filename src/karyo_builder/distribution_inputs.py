@@ -45,10 +45,17 @@ def run(argv):
     return result.stdout
 
 
+def protected_plan(value):
+    return any('vpn_chain' in workspace for user in value['users'] for workspace in user['workspaces'])
+
+
 def selections(value, base):
     """One system package database, with a single exact version per architecture."""
     chosen = {}
-    requested = [*base['packages'], *value['packages']['install'], *value['packages']['require_local'], 'karyo-linux-composition=0.1.0-3']
+    runtime = 'karyo-linux-composition'
+    if protected_plan(value):
+        runtime += '=0.1.0-4'
+    requested = [*base['packages'], *value['packages']['install'], *value['packages']['require_local'], runtime]
     requested.extend(item for user in value['users'] for workspace in user['workspaces']
                      for item in workspace['applications'])
     requested.extend(item['package'] for item in value['extensions'])

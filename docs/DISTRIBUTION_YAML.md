@@ -150,7 +150,37 @@ Omitting `outer_loss` selects `block`. The only alternative,
 `direct-inner-only`, permits the inner service to reconnect directly after
 outer loss. Applications still require the selected exit group.
 
-Recipes without this field retain runtime plan version 1. A chain requires
-plan version 2 so older consumers reject the plan before provisioning.
-This is a recipe and plan feature under development. Do not deploy it until
-both the installer and desktop owner support the protected lifecycle.
+A confidential recipe can select this policy for a child workspace.
+The first workspace is the person's login and cannot host a chain. Recipes
+with a chain require runtime plan 2 and `karyo-linux-composition=0.1.0-4`.
+Other recipes keep plan 1 and can use composition revision 3 or 4.
+
+### External launch inventory
+
+Supply the launch inventory with the separate seed export. The private
+YAML input uses `vpn_chains.<user-id>.<workspace-id>`. Each object has
+these required fields.
+
+| Field | Contents |
+| --- | --- |
+| `schema` | Integer 1 |
+| `inner_sha256`, `outer_sha256` | Lowercase SHA256 of each installed declaration, including final newlines |
+| `links` | Four distinct private IPv4 /30 strings keyed by `physical`, `carrier`, `applications` and `direct` |
+| `dns` | A private `zone`, one IPv4 `upstream` and a list of [name, IPv4] pairs in `records` |
+| `recovery` | A nonempty list of [protocol, IPv4, port] triples for the outer transport |
+
+Reserve the direct subnet even in block mode so the desktop owner can
+apply a later authenticated choice. Reserve different networks for each
+child. The desktop validates the addresses and installed declarations.
+
+Export emits `chain-<user-id>.<workspace-id>.json` in the same private
+directory as the other external files. Its name is included in
+`binding.json`. The operator must protect that directory as trusted input.
+The binding identifies the plan and expected filenames. It does not sign
+the secret data. Only the installed owner consumes these files. References
+under `vpn_chains` cannot be used as home file inputs.
+
+The launch inventory contains no account password or bearer token. Keep
+client enrollment separate. Provisioning alone grants no application
+internet access. A trusted assignment owner must enforce the selected
+group for the full lifetime of each path.

@@ -31,6 +31,18 @@ class DistributionRecipeTest(unittest.TestCase):
         chain['outer_loss'] = 'direct-inner-only'
         self.assertEqual(compile_plan()['users'][0]['workspaces'][1]['vpn_chain'], chain)
 
+    def test_only_a_protected_child_can_request_host_inputs(self):
+        for index, confidential, leak in [(0, True, False), (1, False, False), (1, True, True)]:
+            value = configuration()
+            value['confidential'] = confidential
+            value['users'][0]['workspaces'][index]['vpn_chain'] = dict(
+                outer='org.example.Outer', inner='org.example.Inner', exit_group='egress-1')
+            if leak:
+                value['files'] = [dict(user='owner', workspace='research', target='input',
+                                       value=dict(secret='vpn_chains.owner.research', encoding='json'))]
+            with self.subTest(index=index, confidential=confidential, leak=leak), self.assertRaises(ValueError):
+                parse_distribution(json.dumps(value).encode())
+
     def test_invalid_chain_cannot_be_ignored(self):
         valid = dict(outer='org.example.Outer', inner='org.example.Inner', exit_group='group')
         changes = [dict(inner=valid['outer']), dict(exit_group='*'), dict(exit_group='x' * 129),
@@ -39,7 +51,7 @@ class DistributionRecipeTest(unittest.TestCase):
                    dict(arguments=['--option']), dict(exit_group='group/../other')]
         for chain in [None, False, [], {}, *[dict(valid, **change) for change in changes]]:
             value = configuration()
-            value['users'][0]['workspaces'][0]['vpn_chain'] = chain
+            value['users'][0]['workspaces'][1]['vpn_chain'] = chain
             with self.subTest(chain=chain), self.assertRaises(ValueError):
                 parse_distribution(json.dumps(value).encode())
 

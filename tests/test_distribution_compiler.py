@@ -60,6 +60,49 @@ class DistributionCompilerTest(unittest.TestCase):
         secrets.chmod(0o600)
         return configuration, secrets, source
 
+    def test_chain_only_export_and_compatible_consumer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            configuration, secrets, source = self.fixture(root)
+            value = json.loads(configuration.read_bytes())
+            value['files'] = []
+            value['users'][0]['workspaces'][1]['vpn_chain'] = dict(
+                outer='org.example.Outer', inner='org.example.Inner', exit_group='test')
+            configuration.write_bytes(encoded(value))
+            with self.assertRaises(ValueError):
+                fetch_distribution(configuration, root/'incompatible')
+            with self.assertRaises(ValueError):
+                export_seeds(configuration, secrets, root/'missing')
+            self.assertFalse((root/'missing').exists())
+            control = root/'binary/DEBIAN/control'
+            control.write_text(control.read_text().replace('0.1.0-3', '0.1.0-4'))
+            old = configuration.parent/'packages/karyo-linux-composition_0.1.0-3_all.deb'
+            old.unlink()
+            command('dpkg-deb', '--build', str(root/'binary'), str(old.with_name(old.name.replace('-3_', '-4_'))))
+            seed = dict(schema=1, inner_sha256='a'*64, outer_sha256='b'*64,
+                        links=dict(physical='10.1.0.0/30', carrier='10.1.0.4/30',
+                                   applications='10.1.0.8/30', direct='10.1.0.12/30'),
+                        recovery=[['tcp', '192.0.2.1', 1234]],
+                        dns=dict(zone='private.test', upstream='198.51.100.4', records=[]))
+            secrets.write_bytes(encoded(dict(vpn_chains={'owner': {'research': seed}}, other='ignored-value')))
+            record = fetch_distribution(configuration, root/'inputs')
+            self.assertIn('karyo-linux-composition=0.1.0-4', record['selected_packages'])
+            prepared = root/'prepared'
+            prepare_distribution(configuration, root/'inputs', sha256(root/'inputs/capture.json'), prepared,
+                                 secrets_path=secrets)
+            self.assertEqual(json.loads((prepared/'build.json').read_bytes())['runtime']['schema'], 2)
+            plan = prepared/'overlay/includes.chroot/etc/karyo-linux/composition/plan.json'
+            self.assertEqual(json.loads(plan.read_bytes())['schema'], 2)
+            for path in prepared.rglob('*'):
+                if path.is_file():
+                    self.assertNotIn(b'private.test', path.read_bytes())
+            export = root/'external'
+            self.assertEqual(export_seeds(configuration, secrets, export)['files'], 1)
+            target = export/'chain-owner.research.json'
+            self.assertEqual(json.loads(target.read_bytes()), seed)
+            self.assertEqual(target.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads((export/'binding.json').read_bytes())['files'], [target.name])
+
     def test_seeds_are_exported_separately_and_never_placed_in_the_build(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

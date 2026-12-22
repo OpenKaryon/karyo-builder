@@ -265,6 +265,10 @@ def validate_distribution(data):
             mapping(workspace,('id','title'),('account','password','home_encryption','on_leave','workstation','applications','desktops','catalog','vpn_chain'))
             if 'vpn_chain' in workspace:
                 vpn_chain(workspace['vpn_chain'])
+                if index == 0:
+                    raise ValueError('A protected chain requires a child workspace')
+                if not value['confidential']:
+                    raise ValueError('A protected workspace requires external launch inputs')
             identifier(workspace['id']);workspace['title']=label(workspace['title'],caption=True)
             if workspace['id'] in workspace_ids:raise ValueError('Duplicate workspace identifier')
             workspace_ids.add(workspace['id'])
@@ -317,6 +321,8 @@ def validate_distribution(data):
             ref=data['secret']
             if not isinstance(ref,str) or not all(ID.fullmatch(part) for part in ref.split('.')):
                 raise ValueError('Secret references require explicit bounded field names')
+            if ref.split('.')[0] == 'vpn_chains':
+                raise ValueError('Reserved network inputs cannot be installed into a user home')
             if not value['confidential']:raise ValueError('Secret file payload requires confidential output')
         elif 'encoding' in data:raise ValueError('Encoding applies only to explicit secret references')
         if data.get('encoding','text') not in ('text','json'):raise ValueError('Unsupported secret file encoding')

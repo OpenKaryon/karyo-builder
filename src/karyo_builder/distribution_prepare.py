@@ -9,7 +9,7 @@ import shutil
 
 from .apt_sources import Catalog, install
 from .configuration_yaml import read_yaml
-from .distribution_inputs import encoded, outside_git, sha256, verify_inputs, write
+from .distribution_inputs import encoded, outside_git, protected_plan, sha256, verify_inputs, write
 from .distribution_recipe import application_role, load_distribution
 from .image_recipe import parse_image_recipe
 
@@ -75,6 +75,25 @@ def checked_data(entry, secrets):
     return data
 
 
+def _chain_seeds(plan, secrets):
+    # These are host inputs, never file targets in a workspace home.
+    for user in plan['users']:
+        for workspace in user['workspaces']:
+            if 'vpn_chain' not in workspace:
+                continue
+            key = user['id'] + '.' + workspace['id']
+            entry = {'value': {'secret': 'vpn_chains.' + key, 'encoding': 'json'}}
+            data = checked_data(entry, secrets)
+            row = json.loads(data)
+            if (len(data) > 65536 or type(row) is not dict
+                    or set(row) != {'schema', 'links', 'dns', 'inner_sha256', 'outer_sha256', 'recovery'}
+                    or type(row['schema']) is not int or row['schema'] != 1
+                    or type(row['links']) is not dict or set(row['links']) != {'physical', 'carrier', 'applications', 'direct'}
+                    or type(row['dns']) is not dict or set(row['dns']) != {'zone', 'upstream', 'records'}):
+                raise ValueError('Expected a bounded external launch inventory')
+            yield 'chain-' + key + '.json', data
+
+
 def export_seeds(configuration, secrets_path, destination):
     """Separate operator action. No image, capture or archive path is used."""
     if os.name != 'posix' or os.geteuid() != 0:
@@ -85,17 +104,21 @@ def export_seeds(configuration, secrets_path, destination):
     plan = runtime_plan(value)
     selected = [(binding['payload'], entry) for binding, entry in zip(plan['files'], value['files'])
                 if binding.get('external')]
-    if not selected:
+    if not selected and not protected_plan(value):
         raise ValueError('No external files are declared')
     secrets = read_yaml(secrets_path, private=True)[0]
+    launches = list(_chain_seeds(plan, secrets))
+    names = [name for name, _ in selected] + [name for name, _ in launches]
     directory = outside_git(destination)
     directory.mkdir(mode=0o700)
     for name, entry in selected:
         write(directory / name, checked_data(entry, secrets))
+    for name, data in launches:
+        write(directory / name, data)
     canonical = (json.dumps(plan, sort_keys=True, ensure_ascii=False) + '\n').encode()
     write(directory / 'binding.json', encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(),
-                                               'files': [name for name, _ in selected]}))
-    return {'status': 'exported', 'files': len(selected)}
+                                               'files': names}))
+    return {'status': 'exported', 'files': len(names)}
 
 
 def copy_inputs(source, target, records):
@@ -119,7 +142,10 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
         raise ValueError('Distribution preparation requires the separate root Linux build environment')
     source = Path(inputs).resolve(strict=True)
     value, record = verify_inputs(configuration, source, expected)
-    if not any(item['package']=='karyo-linux-composition' and item['version']=='0.1.0-3'
+    supported = {'0.1.0-4'} if protected_plan(value) else {'0.1.0-3', '0.1.0-4'}
+    if not any(item['package'] == 'karyo-linux-composition' and item['version'] in supported
+               and item['architecture'] in ('amd64', 'all')
+               and 'karyo-linux-composition=' + item['version'] in record['selected_packages']
                for item in record['packages']):
         raise ValueError('Capture the compatible composition runtime package before preparing media')
     if secrets_path and not value['confidential']:
@@ -151,7 +177,7 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
     overlay = root / 'overlay'
     overlay.mkdir(mode=0o700)
     chroot = overlay / 'includes.chroot'
-    runtime_plan(value, chroot / 'etc/karyo-linux/composition', secrets)
+    plan = runtime_plan(value, chroot / 'etc/karyo-linux/composition', secrets)
     if value['repositories']:
         managed = [row['id'] for row in value['repositories'] if row['runtime_source'] == 'managed']
         install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition', source_ids=managed)
@@ -178,6 +204,6 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
         'confidential': value['confidential'], 'configuration': 'source.git',
         'revision': record['source']['revision'], 'input_manifest_sha256': expected,
         'signing_key': value['output'].get('signing_key'),
-        'runtime': {'package': 'karyo-linux-composition', 'schema': 1}}))
+        'runtime': {'package': 'karyo-linux-composition', 'schema': plan['schema']}}))
     return {'status': 'prepared', 'packages': len(record['packages']), 'files': len(value['files']),
             'confidential': value['confidential'], 'image_build': 'not-run', 'signing': 'not-run'}
