@@ -21,8 +21,10 @@ def binary_identity(path):
 
 
 def is_installed(row):
-    """A hold only changes APT selection; the package is still shipped."""
-    return row.get('Status') in ('install ok installed', 'hold ok installed')
+    """The first word is only the requested selection; the package is still shipped."""
+    fields = row.get('Status', '').split()
+    return (len(fields) == 3 and fields[0] in ('unknown', 'install', 'hold', 'deinstall', 'purge')
+            and fields[1:] == ['ok', 'installed'])
 
 
 def verify_media_access(filesystem, repository):

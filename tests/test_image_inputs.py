@@ -8,12 +8,20 @@ import unittest
 from unittest.mock import patch
 
 from karyo_builder.image import capture_repository, install_media_archive
-from karyo_builder.image_inputs import installed_identities, sha256, verify_media_access
+from karyo_builder.image_inputs import installed_identities, is_installed, resolved_inputs, sha256, verify_media_access
+from karyo_builder.image_packages import reconcile
 from karyo_builder.image_size import package_sizes
 from karyo_builder.repository import file_inventory
 
 
 class InstalledIdentitiesTest(unittest.TestCase):
+    def test_only_complete_installed_states_are_counted(self):
+        self.assertTrue(is_installed({'Status': 'unknown  ok installed'}))
+        for value in ('invalid ok installed', 'ok installed', 'purge ok config-files',
+                      'install reinstreq installed', 'install ok half-installed'):
+            with self.subTest(value=value):
+                self.assertFalse(is_installed({'Status': value}))
+
     def test_held_packages_are_counted_consistently_with_the_size_report(self):
         states = {'plain': 'install ok installed', 'held': 'hold ok installed',
                   'removed': 'deinstall ok config-files', 'held-config': 'hold ok config-files',
@@ -26,6 +34,47 @@ class InstalledIdentitiesTest(unittest.TestCase):
         self.assertEqual(installed, [('held', '1', 'amd64'), ('plain', '1', 'amd64')])
         packages, missing = package_sizes(status)
         self.assertEqual(sorted(row['package'] for row in packages + missing), ['held', 'plain'])
+
+
+class ResolvedInputsTest(unittest.TestCase):
+    states = {('library', '1:1.0', 'amd64'): 'install ok installed',
+              ('library', '1:1.0', 'i386'): 'deinstall ok installed',
+              ('library-data', '2', 'all'): 'purge ok installed',
+              ('library-dev', '1:1.0', 'amd64'): 'deinstall ok config-files'}
+    status = '\n'.join(f'Package: {name}\nStatus: {state}\nVersion: {version}\nArchitecture: {architecture}\n'
+                       for (name, version, architecture), state in states.items())
+    # An absent Status never describes an installed package.
+    status += '\nPackage: library-doc\nArchitecture: all\n'
+
+    def resolve(self, identities):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        build, repository = Path(temporary.name) / 'build', Path(temporary.name) / 'repository'
+        cache = build / 'cache/packages.chroot'
+        cache.mkdir(parents=True)
+        (repository / 'pool').mkdir(parents=True)
+        for index, identity in enumerate(identities):
+            (cache / f'{index}.deb').write_text('\t'.join(identity) + '\n')
+
+        def native(arguments, **_):
+            return Path(arguments[-1]).read_text() if arguments[0] == 'dpkg-deb' else self.status
+        with patch('karyo_builder.image_inputs.subprocess.check_output', side_effect=native):
+            return resolved_inputs(build, repository)
+
+    def test_pending_removal_selection_does_not_hide_a_shipped_package(self):
+        record = self.resolve(self.states)
+        def identities(rows):
+            return [(row['package'], row['version'], row['architecture']) for row in rows]
+        self.assertEqual(identities(record['installed']), list(self.states)[:3])
+        self.assertEqual(identities(record['additional_build_inputs']), list(self.states)[3:])
+        packages, missing = package_sizes(self.status)
+        self.assertEqual(len(packages + missing), len(record['installed']))
+        matches = reconcile(['library', 'library:i386=1:1.0', 'library-data=2'], record['installed'], 'amd64')
+        self.assertEqual(identities(matches), list(self.states)[:3])
+
+    def test_pending_removal_selection_still_requires_the_exact_binary(self):
+        with self.assertRaisesRegex(ValueError, 'Missing exact native binaries.*library:1:1.0:i386'):
+            self.resolve([identity for identity in self.states if identity[2] != 'i386'])
 
 
 @unittest.skipUnless(os.name == 'posix', 'native filesystem modes')
