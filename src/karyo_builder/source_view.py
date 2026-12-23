@@ -45,6 +45,52 @@ class HashReader:
         data = self.stream.read(size);self.digest.update(data);return data
 
 
+def check_links(links, external, excluded_by, matched, retained):
+    if not links:
+        return
+    # Git archives may omit directory entries. Dropping the last member of
+    # such a directory also removes the target of any link to its parent.
+    vanished = {str(parent) for path in matched for parent in PurePosixPath(path).parents if parent.parts}
+    for row in retained:
+        if not vanished:
+            break
+        path = row['path']
+        while path:
+            vanished.discard(path)
+            path = path.rpartition('/')[0]
+    # Resolve components using archive entries only; the host filesystem is
+    # never consulted. Declared external links are the only permitted exits.
+    for name in links:
+        pending, resolved, followed, outside = name.split('/'), [], 0, False
+        while pending:
+            part = pending.pop(0)
+            if part in ('', '.'):
+                continue
+            if part == '..':
+                if resolved:
+                    resolved.pop();continue
+                if outside:
+                    break
+                raise ValueError('A retained symlink escapes the snapshot: ' + name)
+            resolved.append(part);current = '/'.join(resolved)
+            if current in vanished or excluded_by(current):
+                raise ValueError('A retained symlink targets an excluded directory: ' + name)
+            if current not in links:
+                continue
+            target = links[current];followed += 1
+            if followed > 40:
+                raise ValueError('Retained symlink cycle/depth exceeded: ' + name)
+            if external.get(current) == target:
+                if pending:
+                    raise ValueError('A retained symlink traverses an external symlink: ' + name)
+                outside = True
+            if target.startswith('/'):
+                if outside:
+                    break
+                raise ValueError('A retained symlink escapes the snapshot: ' + name)
+            resolved.pop();pending = target.split('/') + pending
+
+
 def prepare_view(args):
     spec, recipe_hash = policy(args.recipe)
     snapshot = Path(args.snapshot).resolve(strict=True)
@@ -56,6 +102,9 @@ def prepare_view(args):
         raise ValueError('A source view needs a completed source snapshot')
     if 'source' not in original or 'source_date_epoch' not in original:
         raise ValueError('Snapshot source identity is incomplete')
+    external = original.get('external_symlinks', {})
+    if not isinstance(external, dict):
+        raise ValueError('Snapshot external symlinks must be a path-to-target table')
     archive_info = original.get('archive', {})
     if not isinstance(archive_info, dict):
         raise ValueError('Snapshot archive identity is incomplete')
@@ -71,7 +120,7 @@ def prepare_view(args):
     output.mkdir(parents=True, exist_ok=True)
     job = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
     stage = output / ('.partial-source-view-' + job);stage.mkdir()
-    matched = set();excluded = 0;retained = []
+    matched = set();excluded = 0;retained = [];links = {}
 
     def excluded_by(path):
         return next((prefix for prefix in spec['exclude_directories']
@@ -100,13 +149,13 @@ def prepare_view(args):
                         elif member.isdir():
                             outgoing.addfile(info);row['kind'] = 'directory'
                         elif member.issym():
-                            target = posixpath.normpath(posixpath.join(str(PurePosixPath(path).parent), member.linkname))
-                            if excluded_by(target):
-                                raise ValueError('A retained symlink targets an excluded directory')
+                            links[posixpath.normpath(path)] = member.linkname
                             outgoing.addfile(info);row.update(kind='symlink', target=member.linkname)
                         else:
                             raise ValueError('Unsupported source snapshot member type')
                         retained.append(row)
+            # Links may refer to later members, so check the complete table.
+            check_links(links, external, excluded_by, matched, retained)
             incoming_raw.seek(0)
             if hashlib.file_digest(incoming_raw, 'sha256').hexdigest() != archive_info['sha256']:
                 raise ValueError('Snapshot source changed while preparing its view')

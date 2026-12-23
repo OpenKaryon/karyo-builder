@@ -39,6 +39,12 @@ credential helpers, hooks, filters, replacement objects and unsafe protocols
 are not used. Cache locks serialize each repository. A lock surviving a killed
 process requires operator review; another builder does not steal it.
 
+One recursive export shares a lock for nested revisions of the same URL.
+An active URL and revision pair cannot occur twice in its ancestry.
+Each fetch and full object check has a default timeout of 3600 seconds.
+Set `KARYO_SOURCE_GIT_TIMEOUT` to an integer from 1 to 86400 to override
+that limit. Other short Git commands retain their 300-second timeout.
+
 `git fsck` checks the object store. Export walks the pinned tree, verifies each
 streamed blob's Git object hash and preserves exact bytes, executable bits and
 relative symlinks. It deliberately ignores export-ignore/export-subst, so a

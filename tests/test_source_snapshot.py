@@ -12,8 +12,8 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from karyo_builder.source_snapshot import (Snapshot, capture_recipe, environment,
-    git, invocation, prepare_snapshot, public_url, source_path)
+from karyo_builder.source_snapshot import (LONG_TIMEOUT, Snapshot, cache_repository,
+    capture_recipe, environment, git, invocation, prepare_snapshot, public_url, source_path)
 
 URL = "https://sources.example.invalid/team/upstream.git"
 CHILD = "https://sources.example.invalid/team/library.git"
@@ -205,6 +205,80 @@ class SnapshotTest(unittest.TestCase):
         with self.assertRaises(FileExistsError):
             self.prepare(revision)
         self.assertEqual(lock.read_text(), "another-builder\n")
+
+    def test_nested_distinct_revision_of_ancestor_url_is_exported(self):
+        old = self.commit(self.repo, {"code": b"old source"})
+        child = self.commit(self.child, {"upstream": ("160000", old),
+            ".gitmodules": b'[submodule "upstream"]\n path = upstream\n url = ../upstream.git\n'})
+        root = self.commit(self.repo, {"library": ("160000", child), "zlast": b"new source",
+            ".gitmodules": b'[submodule "library"]\n path = library\n url = ../library.git\n'})
+        output, manifest = self.prepare(root)
+        self.assertEqual([(m["url"], m["revision"]) for m in manifest["modules"]],
+                         [(URL, root), (CHILD, child), (URL, old)])
+        with tarfile.open(output / "source.tar.gz") as tar:
+            self.assertEqual(tar.extractfile("library/upstream/code").read(), b"old source")
+            self.assertEqual(tar.extractfile("zlast").read(), b"new source")
+        self.assertFalse(list(self.cache.glob("*.lock")))
+
+    def test_nested_cache_use_keeps_the_lock_exclusive_until_the_owner_exits(self):
+        first = self.commit(self.repo, {"code": b"first"})
+        second = self.commit(self.repo, {"code": b"second"})
+        lock = self.cache / (hashlib.sha256(URL.encode()).hexdigest() + ".lock")
+        held = set()
+        with cache_repository(self.cache, URL, first, False, held):
+            with cache_repository(self.cache, URL, second, False, held):
+                pass
+            self.assertTrue(lock.exists())
+            with self.assertRaises(FileExistsError):
+                with cache_repository(self.cache, URL, second, False, set()):
+                    pass
+            self.assertTrue(lock.exists())
+        self.assertFalse(lock.exists())
+        self.assertFalse(held)
+
+    def test_active_revision_is_still_reported_as_a_cycle(self):
+        revision = self.commit(self.repo, {"code": b"source"})
+        snapshot = Snapshot(self.cache)
+        snapshot.active.add((URL, revision))
+        with self.assertRaisesRegex(ValueError, "cycle"):
+            snapshot.export(URL, revision, None, EPOCH)
+
+    def test_long_operation_errors_identify_the_source_and_release_the_lock(self):
+        present = self.commit(self.repo, {"code": b"source"})
+        run = subprocess.run
+        for operation, revision in (("fetch", "a" * 40), ("fsck", present)):
+            for timed_out in (True, False):
+                def runner(command, **kwargs):
+                    if operation not in command:
+                        return run(command, **kwargs)
+                    self.assertEqual(kwargs["timeout"], LONG_TIMEOUT)
+                    if timed_out:
+                        raise subprocess.TimeoutExpired(command, kwargs["timeout"], stderr=b"remote detail")
+                    return subprocess.CompletedProcess(command, 1, b"", b"remote detail")
+                outcome = f"timed out after {LONG_TIMEOUT} seconds" if timed_out else "failed with status 1"
+                with self.subTest(operation=operation, timed_out=timed_out), \
+                        patch.dict(os.environ, {"KARYO_SOURCE_GIT_TIMEOUT": str(LONG_TIMEOUT)}), \
+                        patch("karyo_builder.source_snapshot.subprocess.run", side_effect=runner):
+                    with self.assertRaises(RuntimeError) as error:
+                        with cache_repository(self.cache, URL, revision, True):
+                            self.fail("An incomplete source operation must not yield a cache")
+                    self.assertEqual(str(error.exception), f"Source Git {operation} of {revision} {outcome}")
+                self.assertFalse(list(self.cache.glob("*.lock")))
+
+    def test_long_timeout_is_configurable_and_bounded(self):
+        revision = self.commit(self.repo, {"code": b"source"})
+        with patch.dict(os.environ, {"KARYO_SOURCE_GIT_TIMEOUT": "901"}), \
+                patch("karyo_builder.source_snapshot.subprocess.run", wraps=subprocess.run) as runner:
+            with cache_repository(self.cache, URL, revision, False):
+                pass
+            for call in runner.call_args_list:
+                self.assertEqual(call.kwargs["timeout"], 901 if "fsck" in call.args[0] else 300)
+        for value in ("0", "never", "86401", "-1"):
+            with self.subTest(value=value), patch.dict(os.environ, {"KARYO_SOURCE_GIT_TIMEOUT": value}):
+                with self.assertRaisesRegex(ValueError, "KARYO_SOURCE_GIT_TIMEOUT"):
+                    with cache_repository(self.cache, URL, revision, False):
+                        self.fail("Invalid time limit")
+                self.assertFalse(list(self.cache.glob("*.lock")))
 
     def test_rejects_cache_identity_mismatch(self):
         revision = self.commit(self.repo, {"code": b"source"})

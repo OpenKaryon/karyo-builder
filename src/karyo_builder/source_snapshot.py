@@ -17,6 +17,7 @@ import uuid
 
 from . import __version__
 
+LONG_TIMEOUT = 3600  # Seconds for one fetch or full fsck of a large repository.
 PIN = re.compile(r"[0-9a-f]{40}")
 LFS = re.compile(rb"version https://git-lfs.github.com/spec/v1\noid sha256:([0-9a-f]{64})\nsize (0|[1-9][0-9]*)\n?")
 
@@ -87,26 +88,46 @@ def invocation(cache, *args):
             "--git-dir=" + str(cache), *args]
 
 
-def git(cache, *args, timeout=300, check=True):
-    result = subprocess.run(invocation(cache, *args), env=environment(),
-                            capture_output=True, timeout=timeout)
+def git(cache, *args, timeout=300, check=True, context=None):
+    context = context or args[0]
+    try:
+        result = subprocess.run(invocation(cache, *args), env=environment(),
+                                capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"Source Git {context} timed out after {timeout} seconds") from None
     if check and result.returncode:
-        detail = result.stderr.decode("utf-8", "replace")[-3000:].strip()
-        raise RuntimeError("Source Git operation failed: " + detail)
+        raise RuntimeError(f"Source Git {context} failed with status {result.returncode}")
     return result
 
 
+def long_git(cache, operation, *args, revision):
+    # Output is captured, so announce work that can stay silent for a long time.
+    limit = os.environ.get("KARYO_SOURCE_GIT_TIMEOUT", str(LONG_TIMEOUT))
+    if not re.fullmatch(r"[1-9][0-9]{0,4}", limit) or int(limit) > 86400:
+        raise ValueError("KARYO_SOURCE_GIT_TIMEOUT must be between 1 and 86400 seconds")
+    context = f"{operation} of {revision}"
+    print(f"Source Git {context} (limit {limit} seconds)", flush=True)
+    return git(cache, operation, *args, timeout=int(limit), context=context)
+
+
 @contextmanager
-def cache_repository(root, url, revision, fetch):
+def cache_repository(root, url, revision, fetch, held=None):
     key = hashlib.sha256(url.encode()).hexdigest()
     cache = root / (key + ".git")
     lock = root / (key + ".lock")
+    held = set() if held is None else held
+    # A nested revision of the same URL reuses its ancestor's lock; only the
+    # outermost user in one export acquires and releases it.
+    owner = key not in held
     # Simultaneous builders must not change the same bare object store. A lock
     # left by a killed process needs explicit operator review; never steal it.
-    descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    if owner:
+        descriptor = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        with os.fdopen(descriptor, "w") as stream:
-            stream.write(str(os.getpid()) + "\n")
+        if owner:
+            held.add(key)
+            with os.fdopen(descriptor, "w") as stream:
+                stream.write(str(os.getpid()) + "\n")
         if cache.is_symlink() or (cache.exists() and not cache.is_dir()):
             raise ValueError("Source cache must be an ordinary directory")
         if not cache.exists():
@@ -121,14 +142,20 @@ def cache_repository(root, url, revision, fetch):
         if not exists:
             if not fetch:
                 raise ValueError("Pinned revision is absent from the offline source cache")
-            git(cache, "fetch", "--depth=1", "--no-tags", "--no-recurse-submodules", url, revision)
+            # Automatic maintenance could prune unreferenced objects that an
+            # ancestor export is still reading, or outlive the cache lock.
+            long_git(cache, "fetch", "--no-auto-gc", "--depth=1", "--no-tags",
+                     "--no-recurse-submodules", url, revision, revision=revision)
         actual = git(cache, "rev-parse", "--verify", revision + "^{commit}").stdout.decode().strip()
         if actual != revision:
             raise ValueError("Source identity is not the requested commit")
-        git(cache, "fsck", "--full", "--no-reflogs", "--no-dangling", revision)
+        long_git(cache, "fsck", "--full", "--no-reflogs", "--no-dangling", revision,
+                 revision=revision)
         yield cache
     finally:
-        lock.unlink()
+        if owner:
+            held.discard(key)
+            lock.unlink()
 
 
 class Blobs:
@@ -219,6 +246,7 @@ class Snapshot:
         self.external = dict(external_symlinks or {})
         self.paths = []
         self.active = set()
+        self.held = set()
 
     def validate_links(self):
         # Check actual component-by-component resolution, including links in a
@@ -254,9 +282,9 @@ class Snapshot:
         if depth > 32 or (url, revision) in self.active:
             raise ValueError("Recursive source dependency cycle/depth exceeded")
         self.active.add((url, revision))
-        print(f"Source module {prefix or '.'}: {url}@{revision}", flush=True)
+        print(f"Source module {prefix or '.'} at {revision}", flush=True)
         try:
-            with cache_repository(self.cache, url, revision, self.fetch) as cache:
+            with cache_repository(self.cache, url, revision, self.fetch, self.held) as cache:
                 entries = []
                 for record in git(cache, "ls-tree", "-r", "-z", revision).stdout.split(b"\0"):
                     if not record:
