@@ -1,14 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
 from karyo_builder.cli import resolve_inputs
-from karyo_builder.container import claim_payload
+from karyo_builder.container import build_package, claim_payload, configure_command
 
 
 class PackageSetInputsTest(unittest.TestCase):
@@ -120,6 +122,74 @@ class PackageOwnershipTest(unittest.TestCase):
                 claim_payload(first, "first", owners)
                 with self.assertRaisesRegex(ValueError, "payload collision"):
                     claim_payload(second, "second", owners)
+
+
+class PackageStagingTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source, self.build = self.root / "source", self.root / "build"
+        self.source.mkdir()
+
+    def stage(self, install):
+        """Stage one component with synthetic native tools."""
+        recipe = {"package": {"name": "fixture-dev", "version": "1:2.0-1", "architecture": "amd64",
+                              "maintainer": "Builder QA <qa@example.invalid>", "description": "Fixture",
+                              "section": "libdevel", "depends": ["fixture (= 1:2.0-1)"]},
+                  "build": {"directory": ".", "component": "development"}}
+        commands, owners = [], {}
+
+        def run(args, **kwargs):
+            commands.append(list(map(str, args)))
+            if commands[-1][:2] == ["cmake", "--install"]:
+                install(Path(kwargs["env"]["DESTDIR"]))
+
+        with patch("karyo_builder.container.run", side_effect=run):
+            build_package(recipe, self.source, self.build, self.root / "output", "amd64", owners)
+        return commands, owners
+
+    @unittest.skipIf(os.name == "nt", "native Linux symlink staging is required separately")
+    def test_component_with_only_a_cross_package_link_is_packaged(self):
+        def install(payload):
+            (payload / "usr/lib").mkdir(parents=True)
+            (payload / "usr/lib/libfixture.so").symlink_to("libfixture.so.2")
+
+        commands, owners = self.stage(install)
+        self.assertEqual(owners["usr/lib/libfixture.so"], ("fixture-dev", False))
+        control = (self.build / "debian/fixture-dev/DEBIAN/control").read_text(encoding="utf-8")
+        self.assertIn("\nVersion: 1:2.0-1\n", control)
+        self.assertIn("\nDepends: fixture (= 1:2.0-1)\n", control)
+        self.assertIn(["dpkg-deb", "--build", "--root-owner-group", str(self.build / "debian/fixture-dev"),
+                       str(self.root / "output/fixture-dev_1%3a2.0-1_amd64.deb")], commands)
+
+    def test_component_with_only_directories_is_still_rejected(self):
+        with self.assertRaisesRegex(RuntimeError, "produced no files"):
+            self.stage(lambda payload: (payload / "usr/lib").mkdir(parents=True))
+
+    def test_system_directories_are_absolute_in_every_test_mode(self):
+        for build_only, testing in ((False, "ON"), (True, "OFF")):
+            with self.subTest(build_only=build_only):
+                command = configure_command(self.source, self.build, build_only)
+                self.assertIn("-DCMAKE_INSTALL_SYSCONFDIR=/etc", command)
+                self.assertIn("-DCMAKE_INSTALL_LOCALSTATEDIR=/var", command)
+                self.assertIn("-DBUILD_TESTING=" + testing, command)
+
+    @unittest.skipUnless(os.name != "nt" and shutil.which("cmake") and shutil.which("ninja"),
+                         "CMake and Ninja are required")
+    def test_gnu_install_directories_stage_outside_usr(self):
+        (self.source / "data.txt").write_text("fixture\n")
+        (self.source / "CMakeLists.txt").write_text(
+            "cmake_minimum_required(VERSION 3.21)\nproject(Fixture LANGUAGES NONE)\ninclude(GNUInstallDirs)\n"
+            "install(FILES data.txt DESTINATION ${CMAKE_INSTALL_SYSCONFDIR}/fixture COMPONENT runtime)\n"
+            "install(FILES data.txt DESTINATION ${CMAKE_INSTALL_LOCALSTATEDIR}/lib/fixture COMPONENT runtime)\n")
+        payload = self.root / "payload"
+        subprocess.run(list(map(str, configure_command(self.source, self.build, True))),
+                       check=True, capture_output=True)
+        subprocess.run(["cmake", "--install", str(self.build), "--component", "runtime"], check=True,
+                       capture_output=True, env=dict(os.environ, DESTDIR=str(payload)))
+        self.assertEqual(sorted(path.relative_to(payload).as_posix() for path in payload.rglob("*") if path.is_file()),
+                         ["etc/fixture/data.txt", "var/lib/fixture/data.txt"])
 
 
 if __name__ == "__main__":

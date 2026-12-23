@@ -99,13 +99,23 @@ def install_maintainer_scripts(metadata, source, control_dir):
     return records
 
 
+def configure_command(source, build, build_only):
+    # GNUInstallDirs otherwise resolves these relative to /usr in install rules.
+    return ["cmake", "-S", source, "-B", build, "-G", "Ninja",
+            "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr",
+            "-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu",
+            "-DCMAKE_INSTALL_SYSCONFDIR=/etc", "-DCMAKE_INSTALL_LOCALSTATEDIR=/var",
+            "-DBUILD_TESTING=OFF" if build_only else "-DBUILD_TESTING=ON"]
+
+
 def build_package(recipe, source, build, output, architecture, owners):
     metadata = recipe["package"]
     payload = build / "debian" / metadata["name"]
     output.mkdir(parents=True, exist_ok=True)
     install_env = dict(os.environ, DESTDIR=str(payload))
     run(["cmake", "--install", build, "--component", recipe["build"]["component"]], env=install_env)
-    if not payload.exists() or not any(path.is_file() for path in payload.rglob("*")):
+    # A development link may point to a library staged in another package.
+    if not payload.exists() or not any(path.is_symlink() or path.is_file() for path in payload.rglob("*")):
         raise RuntimeError("The selected install component produced no files")
     claim_payload(payload, metadata["name"], owners)
     control_dir = payload / "DEBIAN"
@@ -165,11 +175,7 @@ def main():
         raise ValueError("The selected build directory has no CMakeLists.txt")
     Path("/tmp/home").mkdir()
     build = Path("/tmp/build")
-    run(["cmake", "-S", source, "-B", build, "-G", "Ninja",
-         "-DCMAKE_BUILD_TYPE=Release", "-DCMAKE_INSTALL_PREFIX=/usr",
-         "-DCMAKE_INSTALL_LIBDIR=lib/x86_64-linux-gnu",
-         "-DCMAKE_INSTALL_SYSCONFDIR=/etc",
-         "-DBUILD_TESTING=OFF" if args.build_only else "-DBUILD_TESTING=ON"])
+    run(configure_command(source, build, args.build_only))
     target_sets = [recipe["build"].get("targets") for recipe in recipes]
     selected_targets = []
     if any(target_sets):
