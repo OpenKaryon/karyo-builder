@@ -20,11 +20,14 @@ from .repository import file_inventory
 
 
 def public_base(value):
+    # The prepared site always serves its archive from apt/. Reading the port
+    # also rejects a malformed or out-of-range one, which urlsplit accepts.
     parsed = urlsplit(value)
     if (parsed.scheme != 'https' or not parsed.hostname or parsed.username
-            or parsed.password or parsed.query or parsed.fragment
-            or not value.endswith('/') or any(c.isspace() for c in value)):
-        raise ValueError('Select an explicit HTTPS archive base URL ending in /')
+            or parsed.password or parsed.query or parsed.fragment or parsed.port == 0
+            or not parsed.path.endswith('/apt/') or not value.endswith('/')
+            or any(c.isspace() or ord(c) < 32 for c in value)):
+        raise ValueError('Select an explicit HTTPS archive base URL ending in /apt/')
     return value
 
 
@@ -44,8 +47,9 @@ def rolling_release(data, *, now=None, minimum_hours=24):
     now = now or datetime.now(timezone.utc)
     created = release_date(fields)
     try:
-        expires = parsedate_to_datetime(fields['Valid-Until'])
-    except (TypeError, ValueError, IndexError):
+        valid_until, = fields.get_all('Valid-Until', [])
+        expires = parsedate_to_datetime(valid_until)
+    except (TypeError, ValueError, IndexError, OverflowError):
         raise ValueError('Online publication requires dated, expiring Release metadata') from None
     if (expires.tzinfo is None
             or created > now + timedelta(minutes=5)
@@ -93,6 +97,15 @@ def add_hash_indexes(repository, release):
     if not references:
         raise ValueError('Release has no SHA256 index entries')
     return sorted(references)
+
+
+def check_consumer_indexes(fields, component, architectures):
+    """Require signed package indexes for everything the consumer source selects."""
+    names = {line.split()[-1] for line in fields['SHA256'].splitlines() if line.strip()}
+    for architecture in architectures:
+        index = component+'/binary-'+architecture+'/Packages'
+        if names.isdisjoint(index+suffix for suffix in ('', '.gz', '.xz')):
+            raise ValueError('Signed Release has no package index for '+component+' '+architecture)
 
 
 def retain_previous(previous, expected, site):
@@ -190,13 +203,14 @@ def prepare_publication(args):
             if plain.read_bytes() != release.read_bytes():
                 raise ValueError('Clear-signed and detached Release contents differ')
         hashes = add_hash_indexes(repository, release)
+        component = value['configuration']['component']
+        architectures = [value['configuration']['architecture'],
+                         *value['configuration'].get('foreign_architectures', [])]
+        check_consumer_indexes(fields, component, architectures)
         retained = retain_previous(previous, args.previous_manifest_sha256, site) if previous else []
         (site/'.nojekyll').write_bytes(b'')
         consumer = staged/'consumer';consumer.mkdir()
         shutil.copyfile(repository/'archive-keyring.gpg', consumer/'karyo-archive-keyring.gpg')
-        component = value['configuration']['component']
-        architectures = [value['configuration']['architecture'],
-                         *value['configuration'].get('foreign_architectures', [])]
         (consumer/'karyo.sources').write_text(
             'Types: deb\nURIs: '+base+'\nSuites: trixie\nComponents: '+component+
             '\nArchitectures: '+' '.join(architectures)+

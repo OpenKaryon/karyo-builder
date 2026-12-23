@@ -50,6 +50,30 @@ class PublicationTest(unittest.TestCase):
         self.assertEqual(public_base('https://archive.example/apt/'), 'https://archive.example/apt/')
         with self.assertRaises(ValueError):public_base('http://archive.example/apt/')
 
+    def test_base_url_must_reach_the_prepared_archive_directory(self):
+        for value in ('https://archive.example:8443/apt/', 'https://archive.example/project/apt/'):
+            self.assertEqual(public_base(value), value)
+        for value in ('https://archive.example/', 'https://archive.example/project/', 'https://apt/',
+                      'https://archive.example/apt', 'https://archive.example/apt/?',
+                      'https://archive.example:port/apt/', 'https://archive.example:70000/apt/',
+                      'https://archive.example:0/apt/', '\x01https://archive.example/apt/'):
+            with self.subTest(value=value), self.assertRaises(ValueError):
+                public_base(value)
+
+    def test_expiry_must_be_one_representable_date(self):
+        single = self.release()
+        for extra in ('Valid-Until: '+format_datetime(self.now-timedelta(days=1))+'\n',
+                      'Valid-Until: '+format_datetime(self.now+timedelta(days=30))+'\n'):
+            with self.subTest(extra=extra), self.assertRaisesRegex(ValueError, 'expiring'):
+                rolling_release(single+extra.encode(), now=self.now)
+        huge = self.release(expiry=False)+b'Valid-Until: Sun, 06 Dec '+b'9'*30+b' 00:00:00 UTC\n'
+        with self.assertRaisesRegex(ValueError, 'expiring'):
+            rolling_release(huge, now=self.now)
+
+    def test_native_utc_zone_name_is_accepted(self):
+        data = b'Date: Sun, 29 Nov 2026 00:00:00 UTC\nValid-Until: Sun, 06 Dec 2026 00:00:00 UTC\n'
+        self.assertEqual(rolling_release(data, now=self.now)[1], '2026-12-06T00:00:00+00:00')
+
     def test_hashed_index_has_the_bytes_named_by_the_signed_release(self):
         repo = self.root/'repo';directory=repo/'dists/trixie/main/binary-amd64';directory.mkdir(parents=True)
         original=directory/'Packages';original.write_bytes(b'Package: ordinary-example\n\n')
@@ -106,25 +130,26 @@ class PublicationSequenceTest(unittest.TestCase):
         self.output = self.root/'out/publication'
         self.now = datetime.now(timezone.utc).replace(microsecond=0)
 
-    def snapshot(self, name, *, hours):
+    def snapshot(self, name, *, hours, indexes=('main/binary-amd64',), **configuration):
         """Create a synthetic signed snapshot dated the given hours ago."""
         source = self.root/name;repo = source/'repository';dist = repo/'dists/trixie'
-        (dist/'main/binary-amd64').mkdir(parents=True);(repo/'pool/main').mkdir(parents=True)
+        (repo/'pool/main').mkdir(parents=True)
         (repo/'pool/main'/(name+'.deb')).write_bytes(name.encode())
         packages = ('Package: '+name+'\n\n').encode()
-        (dist/'main/binary-amd64/Packages').write_bytes(packages)
+        for index in indexes:
+            (dist/index).mkdir(parents=True);(dist/index/'Packages').write_bytes(packages)
         created = self.now-timedelta(hours=hours)
         (dist/'Release').write_text(
             'Codename: trixie\nDate: '+format_datetime(created)+
             '\nValid-Until: '+format_datetime(created+timedelta(days=7))+
-            '\nSHA256:\n '+hashlib.sha256(packages).hexdigest()+' '+str(len(packages))+
-            ' main/binary-amd64/Packages\n')
+            '\nSHA256:\n'+''.join(' '+hashlib.sha256(packages).hexdigest()+' '+str(len(packages))+
+                                  ' '+index+'/Packages\n' for index in indexes))
         for path in (dist/'InRelease', dist/'Release.gpg', repo/'archive-keyring.gpg'):
             path.write_bytes(b'synthetic')
         (source/'manifest.json').write_text(json.dumps({
             'kind':'signed-apt-repository', 'status':'success', 'signatures':'verified',
             'configuration':{'codename':'trixie', 'architecture':'amd64', 'component':'main',
-                             'validity':{'kind':'rolling'}},
+                             'validity':{'kind':'rolling'}, **configuration},
             'files':file_inventory(repo)}))
         return source
 
@@ -154,6 +179,27 @@ class PublicationSequenceTest(unittest.TestCase):
         self.assertEqual(self.results(), results)
         self.assertEqual(file_inventory(previous), contents)
         self.assertEqual(list(self.output.glob('.partial-publication-*')), [])
+
+    def test_consumer_source_and_receipt_match_the_signed_release(self):
+        result = self.prepare(self.snapshot('multiarch', hours=1, foreign_architectures=['i386'],
+                                            indexes=('main/binary-amd64', 'main/binary-i386')))
+        source = (result/'consumer/karyo.sources').read_text().splitlines()
+        for line in ('URIs: https://archive.example/apt/', 'Suites: trixie', 'Components: main',
+                     'Architectures: amd64 i386'):
+            self.assertIn(line, source)
+        receipt = json.loads((result/'manifest.json').read_text())
+        self.assertEqual(receipt['base_url'], 'https://archive.example/apt/')
+        self.assertEqual(receipt['valid_until'],
+                         (self.now-timedelta(hours=1)+timedelta(days=7)).isoformat())
+
+    def test_consumer_source_never_selects_an_index_missing_from_the_release(self):
+        for name, configuration, missing in (
+                ('component', {'component':'extra'}, 'extra amd64'),
+                ('architecture', {'foreign_architectures':['i386']}, 'main i386')):
+            snapshot = self.snapshot(name, hours=1, **configuration)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'no package index for '+missing):
+                self.prepare(snapshot)
+        self.assertEqual(self.results(), set())
 
     def test_sequence_in_one_output_accumulates_every_previous_payload(self):
         previous, retained = None, set()
