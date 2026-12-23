@@ -159,9 +159,15 @@ def _publish_private(directory, payloads, binding):
 def copy_inputs(source, target, records):
     target.mkdir()
     rows = []
+    copied = {}
     for item in records:
         path = source / item['file']
         destination = target / path.name
+        # Snapshots of different binaries may each carry their common source
+        # closure. Capture already requires one input per binary package.
+        if path.suffix != '.deb' and copied.get(path.name) == item['sha256']:
+            continue
+        copied[path.name] = item['sha256']
         if destination.exists():
             raise ValueError('Repository inputs require distinct basenames')
         shutil.copyfile(path, destination)

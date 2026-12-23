@@ -10,7 +10,9 @@ from unittest import mock
 from karyo_builder import distribution_prepare
 from karyo_builder.distribution_build import build_distribution
 from karyo_builder.distribution_inputs import encoded, sha256_bytes, write
-from karyo_builder.distribution_prepare import export_seeds
+from karyo_builder.distribution_prepare import copy_inputs, export_seeds, prepare_distribution
+from karyo_builder.distribution_recipe import validate_distribution
+from karyo_builder.repository_recipe import capture_recipe
 
 
 class DistributionBuildTest(unittest.TestCase):
@@ -57,6 +59,61 @@ class DistributionBuildTest(unittest.TestCase):
             raise ValueError('wrong host')
         with self.assertRaisesRegex(ValueError, 'wrong host'):
             build_distribution(SimpleNamespace(), native=native)
+
+
+class PackageSourcesTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.source = self.root / 'inputs'
+        self.records = []
+
+    def add(self, name, data):
+        write(self.source / name, data)
+        self.records.append({'file': name, 'sha256': sha256_bytes(data), 'bytes': len(data)})
+
+    def test_snapshots_sharing_a_source_closure_prepare_one_repository(self):
+        archive = b'synthetic source archive'
+        control = ('Format: 3.0 (native)\nSource: example-tool\nVersion: 1.0\nChecksums-Sha256:\n '
+                   + sha256_bytes(archive) + ' ' + str(len(archive)) + ' example-tool_1.0.tar.xz\n').encode()
+        self.add('local-packages/karyo-linux-composition_0.1.0-4_all.deb', b'synthetic runtime')
+        for snapshot, architecture in (('native', 'amd64'), ('foreign', 'i386')):
+            pool = 'local-archives/' + snapshot + '/pool/main/e/example-tool/'
+            self.add(pool + 'example-tool_1.0_' + architecture + '.deb', architecture.encode())
+            self.add(pool + 'example-tool_1.0.dsc', control)
+            self.add(pool + 'example-tool_1.0.tar.xz', archive)
+        value = validate_distribution({'schema': 1, 'system': {'name': 'Example', 'version': '0.1.0',
+            'foreign_architectures': ['i386'],
+            'base': {'repository': 'https://code.example.invalid/base.git', 'ref': 'main', 'recipe': 'image.json'}},
+            'users': [{'id': 'owner', 'account': {'installer': True}, 'workspaces': [{'id': 'primary', 'title': 'Primary'}]}]})
+        write(self.source / 'configuration.json', encoded(value))
+        write(self.source / 'base-image.json', encoded({'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64',
+            'edition': 'standard', 'version': '0.1.0', 'configuration_directory': 'live', 'archive_areas': ['main'],
+            'packages': ['linux-image-amd64'], 'boot_arguments': 'boot=live',
+            'mirror': 'https://deb.example.invalid/debian/', 'security_mirror': 'https://deb.example.invalid/security/'}))
+        (self.source / 'source.git').mkdir()
+        record = {'packages': [{'package': 'karyo-linux-composition', 'version': '0.1.0-4', 'architecture': 'all'}],
+                  'selected_packages': ['karyo-linux-composition=0.1.0-4', 'linux-image-amd64'],
+                  'archive_inputs': self.records, 'source': {'revision': 'b' * 40}}
+        prepared = self.root / 'prepared'
+        # Input verification needs native Git; the frozen record is synthetic.
+        with (mock.patch('os.geteuid', return_value=0),
+              mock.patch.object(distribution_prepare, 'verify_inputs', return_value=(value, record))):
+            prepare_distribution(self.root / 'distribution.yaml', self.source, 'a' * 64, prepared)
+        repository, _ = capture_recipe(prepared / 'repository.json', self.root / 'captured')
+        self.assertEqual(sorted(item['file'] for item in repository['inputs']), [
+            'example-tool_1.0.dsc', 'example-tool_1.0.tar.xz', 'example-tool_1.0_amd64.deb',
+            'example-tool_1.0_i386.deb', 'karyo-linux-composition_0.1.0-4_all.deb'])
+
+    def test_conflicting_sources_and_repeated_binaries_are_rejected(self):
+        for name, contents in (('example_1.0.tar.xz', (b'first', b'second')), ('example_1.0_all.deb', (b'same', b'same'))):
+            with self.subTest(name=name):
+                self.records = []
+                for snapshot, data in zip(('first', 'second'), contents):
+                    self.add('local-archives/' + snapshot + '/pool/' + name, data)
+                with self.assertRaisesRegex(ValueError, 'distinct basenames'):
+                    copy_inputs(self.source, self.root / ('packages-' + name), self.records)
 
 
 class SeedExportTest(unittest.TestCase):
