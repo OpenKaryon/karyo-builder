@@ -134,7 +134,7 @@ def validate_distribution(data):
     if type(value['confidential']) is not bool:
         raise ValueError('Confidential output classification must be explicit boolean data')
     system = mapping(value['system'], ('name','version','base'), ('architecture','distribution','modules','masked_services','foreign_architectures','hidden_launchers','hidden_autostart','hidden_application_packages','archive_areas'))
-    label(system['name'])
+    system['name']=label(system['name'])
     if not isinstance(system['version'],str) or not re.fullmatch(r'[0-9][a-z0-9.+-]{0,39}',system['version']):
         raise ValueError('Distribution version must be a bounded quoted string')
     system.setdefault('architecture','amd64');system.setdefault('distribution','trixie')

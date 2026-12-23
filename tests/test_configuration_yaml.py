@@ -32,6 +32,21 @@ class ConfigurationYamlTest(unittest.TestCase):
             with self.subTest(text=text):
                 self.assertEqual(load_yaml(('value: ' + text).encode()), {'value': text})
 
+    def test_json_escaped_characters_match_their_literal_form(self):
+        expected = {'\U0001F4DD': ['Notes \U0001F4DD', '\U0001F600\U0001F680', '\u041f\u00e9', '\ufeffx']}
+        escaped = json.dumps(expected)
+        self.assertIn('\\ud83d\\udcdd', escaped)
+        self.assertEqual(load_yaml(escaped.encode()), expected)
+        self.assertEqual(load_yaml('value: "Notes \U0001F4DD"'.encode()), {'value': 'Notes \U0001F4DD'})
+
+    def test_unpaired_surrogate_escapes_are_rejected(self):
+        for text in (r'"\ud83d"', r'"\udcdd"', r'"\udcdd\ud83d"', r'"\ud83d text"', r'{"\ud83d": 1}'):
+            with self.subTest(text=text), self.assertRaisesRegex(ValueError, 'Invalid data-only'):
+                load_yaml(text.encode())
+
+    def test_plain_equals_sign_is_text(self):
+        self.assertEqual(load_yaml(b'operator: =\nvalues: [=, "=", ==]'), {'operator': '=', 'values': ['=', '=', '==']})
+
     def test_nonfinite_numbers_are_rejected(self):
         for text in ('.nan', '.NaN', '.inf', '-.inf', '+.INF', '1e999', '-1.0e+999'):
             with self.subTest(text=text), self.assertRaises(ValueError):

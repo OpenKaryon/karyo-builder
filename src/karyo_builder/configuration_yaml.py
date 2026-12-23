@@ -31,10 +31,16 @@ class DataLoader(yaml.SafeLoader):
             result[key] = self.construct_object(value_node, deep=deep)
         return result
 
+    def construct_scalar(self, node):
+        # JSON writes non-BMP characters as two \u escapes, which PyYAML decodes
+        # separately. Join each pair; an unpaired half raises UnicodeError.
+        return super().construct_scalar(node).encode('utf-16', 'surrogatepass').decode('utf-16')
+
 
 # Keep dates, labels such as "on", and version-looking strings predictable.
 # Numbers follow the JSON grammar, so times (22:30) and codes (0755) stay text.
-_REPLACED_TAGS = {'tag:yaml.org,2002:' + name for name in ('bool', 'timestamp', 'int', 'float')}
+# A plain "=" resolves to a YAML 1.1 tag without a safe constructor; keep it text.
+_REPLACED_TAGS = {'tag:yaml.org,2002:' + name for name in ('bool', 'timestamp', 'int', 'float', 'value')}
 for initial, resolvers in DataLoader.yaml_implicit_resolvers.items():
     DataLoader.yaml_implicit_resolvers[initial] = [item for item in resolvers if item[0] not in _REPLACED_TAGS]
 DataLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|false)$'), list('tf'))

@@ -137,6 +137,34 @@ class DistributionRecipeTest(unittest.TestCase):
         self.assertEqual({key: repr(item) for key, item in actual.items()},
                          {key: repr(item) for key, item in data.items()})
 
+    def test_json_escaped_text_survives_until_use(self):
+        from karyo_builder.distribution_prepare import file_data
+
+        text = 'Notes \U0001F4DD'
+        value = configuration()
+        workspace = value['users'][0]['workspaces'][0]
+        workspace.update(title=text, desktops=[text])
+        value['files'] = [dict(user='owner', workspace='primary', target='note.txt', value=dict(text=text)),
+                          dict(user='owner', workspace='primary', target='note.json', value=dict(json={text: text}))]
+        raw = json.dumps(value).encode()
+        self.assertIn(b'\\ud83d\\udcdd', raw)
+        parsed = parse_distribution(raw)
+        workspace = parsed['users'][0]['workspaces'][0]
+        self.assertEqual((workspace['title'], workspace['desktops']), (text, [text]))
+        literal, embedded = (file_data(entry, {}) for entry in parsed['files'])
+        self.assertEqual(literal, text.encode())
+        self.assertEqual(json.loads(embedded), {text: text})
+
+    def test_names_and_titles_are_trimmed_consistently(self):
+        value = configuration()
+        value['system']['name'] = ' Example '
+        value['users'][0]['label'] = ' Owner '
+        value['users'][0]['workspaces'][0]['title'] = ' Primary '
+        parsed = parse_distribution(json.dumps(value).encode())
+        user = parsed['users'][0]
+        self.assertEqual((parsed['system']['name'], user['label'], user['workspaces'][0]['title']),
+                         ('Example', 'Owner', 'Primary'))
+
     def test_binary_repository_key_requires_strict_base64(self):
         value = configuration()
         key = dict(base64='mQEC', fingerprint='A' * 40)
