@@ -50,6 +50,16 @@ karyo-builder repository-publication "$SIGNED_SNAPSHOT" \
   --output out/publication
 ```
 
+The previous publication may be a completed `karyo-apt-publication-*` result
+directly inside the same `--output`. Each run reads the completed result and
+creates a new sibling. Partial, failed or nested directories are rejected, as is any
+overlap between the previous publication and the signed snapshot.
+
+When `--previous` is supplied, both publications must have a single dated
+Release with a time zone. Preparation rejects an earlier Date before copying
+retained packages. An equal Date permits a retry. To return to earlier package
+contents, generate and sign a freshly dated Release.
+
 Old pool payloads and hash-addressed indexes remain available for clients that
 already cached an earlier signed Release. Conflicting bytes at an existing
 package path fail rather than replacing that version. Retention accumulates

@@ -1,15 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from contextlib import redirect_stdout
 from datetime import datetime, timedelta, timezone
 from email.utils import format_datetime
 import hashlib
 import gzip
+import io
 import json
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from karyo_builder.repository import file_inventory
-from karyo_builder.repository_publication import add_hash_indexes, public_base, retain_previous, rolling_release
+from karyo_builder.repository_publication import (add_hash_indexes, check_release_order, prepare_publication,
+                                                  public_base, retain_previous, rolling_release)
 
 
 class PublicationTest(unittest.TestCase):
@@ -32,6 +37,10 @@ class PublicationTest(unittest.TestCase):
     def test_media_archive_does_not_silently_become_a_permanent_online_channel(self):
         with self.assertRaisesRegex(ValueError, 'expiring'):
             rolling_release(self.release(expiry=False), now=self.now)
+
+    def test_conflicting_dates_are_ambiguous(self):
+        with self.assertRaisesRegex(ValueError, 'one valid Date'):
+            rolling_release(self.release() + self.release(created=self.now-timedelta(days=1)), now=self.now)
 
     def test_operator_gets_time_to_publish_before_expiry(self):
         with self.assertRaisesRegex(ValueError, 'fresh'):
@@ -57,15 +66,15 @@ class PublicationTest(unittest.TestCase):
         (old/'pool/main').mkdir(parents=True);(old/'dists/trixie/by-hash/SHA256').mkdir(parents=True)
         (old/'pool/main/old.deb').write_bytes(b'old package')
         (old/'dists/trixie/by-hash/SHA256/old').write_bytes(b'old index')
-        (old/'dists/trixie/Release').write_bytes(b'old Release')
+        (old/'dists/trixie/Release').write_bytes(self.release(created=self.now-timedelta(days=1)))
         value={'kind':'apt-publication','status':'prepared','files':file_inventory(previous/'site')}
         (previous/'manifest.json').write_text(json.dumps(value))
         site=self.root/'site';(site/'apt/dists/trixie').mkdir(parents=True)
-        (site/'apt/dists/trixie/Release').write_bytes(b'new Release')
+        (site/'apt/dists/trixie/Release').write_bytes(self.release())
         retained=retain_previous(previous,sha256(previous/'manifest.json'),site)
         self.assertEqual(len(retained),2)
         self.assertEqual((site/'apt/pool/main/old.deb').read_bytes(),b'old package')
-        self.assertEqual((site/'apt/dists/trixie/Release').read_bytes(),b'new Release')
+        self.assertEqual((site/'apt/dists/trixie/Release').read_bytes(),self.release())
 
     def test_native_compressed_only_source_index_reproduces_signed_plain_content(self):
         repo=self.root/'repo';directory=repo/'dists/trixie/main/source';directory.mkdir(parents=True)
@@ -77,6 +86,138 @@ class PublicationTest(unittest.TestCase):
         add_hash_indexes(repo,release)
         self.assertEqual((directory/'Sources').read_bytes(),content)
         self.assertEqual((directory/'by-hash/SHA256'/digest).read_bytes(),content)
+
+
+FINGERPRINT = 'A'*40
+
+
+def fake_gpgv(args):
+    """Stand in for gpgv: the fixtures contain no keys or real signatures."""
+    if '--output' in args:
+        plain = Path(args[args.index('--output')+1])
+        plain.write_bytes(Path(args[-1]).with_name('Release').read_bytes())
+    return '[GNUPG:] VALIDSIG '+FINGERPRINT
+
+
+class PublicationSequenceTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.output = self.root/'out/publication'
+        self.now = datetime.now(timezone.utc).replace(microsecond=0)
+
+    def snapshot(self, name, *, hours):
+        """Create a synthetic signed snapshot dated the given hours ago."""
+        source = self.root/name;repo = source/'repository';dist = repo/'dists/trixie'
+        (dist/'main/binary-amd64').mkdir(parents=True);(repo/'pool/main').mkdir(parents=True)
+        (repo/'pool/main'/(name+'.deb')).write_bytes(name.encode())
+        packages = ('Package: '+name+'\n\n').encode()
+        (dist/'main/binary-amd64/Packages').write_bytes(packages)
+        created = self.now-timedelta(hours=hours)
+        (dist/'Release').write_text(
+            'Codename: trixie\nDate: '+format_datetime(created)+
+            '\nValid-Until: '+format_datetime(created+timedelta(days=7))+
+            '\nSHA256:\n '+hashlib.sha256(packages).hexdigest()+' '+str(len(packages))+
+            ' main/binary-amd64/Packages\n')
+        for path in (dist/'InRelease', dist/'Release.gpg', repo/'archive-keyring.gpg'):
+            path.write_bytes(b'synthetic')
+        (source/'manifest.json').write_text(json.dumps({
+            'kind':'signed-apt-repository', 'status':'success', 'signatures':'verified',
+            'configuration':{'codename':'trixie', 'architecture':'amd64', 'component':'main',
+                             'validity':{'kind':'rolling'}},
+            'files':file_inventory(repo)}))
+        return source
+
+    def results(self):
+        return set(self.output.glob('karyo-apt-publication-*'))
+
+    def prepare(self, snapshot, previous=None, *, output=None, previous_hash=None):
+        if previous and previous_hash is None:
+            manifest = previous/'manifest.json'
+            previous_hash = sha256(manifest) if manifest.is_file() else '0'*64
+        before = self.results()
+        with (patch('karyo_builder.image.command', side_effect=fake_gpgv),
+              patch('karyo_builder.repository_publication.command', side_effect=fake_gpgv),
+              redirect_stdout(io.StringIO())):
+            prepare_publication(SimpleNamespace(
+                snapshot=snapshot, manifest_sha256=sha256(snapshot/'manifest.json'), key=FINGERPRINT,
+                base_url='https://archive.example/apt/', output=output or self.output,
+                previous=previous, previous_manifest_sha256=previous_hash, max_bytes=10**6))
+        result, = self.results()-before
+        return result
+
+    def assert_rejected(self, message, snapshot, previous, **options):
+        """A rejected run adds no result, leaves no partial and keeps the previous bytes."""
+        results, contents = self.results(), file_inventory(previous)
+        with self.assertRaisesRegex(ValueError, message):
+            self.prepare(snapshot, previous, **options)
+        self.assertEqual(self.results(), results)
+        self.assertEqual(file_inventory(previous), contents)
+        self.assertEqual(list(self.output.glob('.partial-publication-*')), [])
+
+    def test_sequence_in_one_output_accumulates_every_previous_payload(self):
+        previous, retained = None, set()
+        for name, hours in (('first', 3), ('second', 2), ('third', 1)):
+            contents = file_inventory(previous) if previous else None
+            result = self.prepare(self.snapshot(name, hours=hours), previous)
+            if previous:
+                self.assertEqual(file_inventory(previous), contents)
+            files = {(row['file'], row['sha256']) for row in file_inventory(result/'site')
+                     if '/pool/' in row['file'] or '/by-hash/' in row['file']}
+            self.assertLess(retained, files)
+            previous, retained = result, files
+        self.assertEqual(len(retained), 6)
+        self.assertEqual(set(self.output.iterdir()), self.results())
+
+    def test_same_date_retry_is_accepted(self):
+        snapshot = self.snapshot('first', hours=1)
+        first = self.prepare(snapshot)
+        contents = file_inventory(first)
+        retry = self.prepare(snapshot, first)
+        self.assertEqual(file_inventory(retry/'site'), file_inventory(first/'site'))
+        self.assertEqual(file_inventory(first), contents)
+
+    def test_older_release_is_rejected(self):
+        current = self.prepare(self.snapshot('current', hours=1))
+        self.assert_rejected('older than the previous', self.snapshot('older', hours=2), current)
+        failed, = self.output.glob('.failed-publication-*')
+        self.assertFalse((failed/'site/apt/pool/main/current.deb').exists())
+
+    def test_expired_previous_release_only_supplies_its_date(self):
+        old, new = (self.snapshot(name, hours=hours) for name, hours in (('old', 24*30), ('new', 1)))
+        previous = self.root/'expired';(previous/'site').mkdir(parents=True)
+        (old/'repository').rename(previous/'site/apt')
+        check_release_order(previous, new/'repository/dists/trixie/Release')
+
+    def test_unverified_or_undated_previous_is_rejected(self):
+        previous = self.prepare(self.snapshot('first', hours=2))
+        update = self.snapshot('second', hours=1)
+        self.assert_rejected('does not match', update, previous, previous_hash='0'*64)
+        release = previous/'site/apt/dists/trixie/Release'
+        release.write_text('Codename: trixie\n')
+        self.assert_rejected('changed after preparation', update, previous)
+        manifest = previous/'manifest.json';value = json.loads(manifest.read_text())
+        value['files'] = file_inventory(previous/'site');manifest.write_text(json.dumps(value))
+        self.assert_rejected('valid Date', update, previous)
+
+    def test_only_a_completed_sibling_may_share_the_output(self):
+        first = self.prepare(self.snapshot('first', hours=2))
+        update = self.snapshot('second', hours=1)
+        for name in ('.failed-publication-old', '.partial-publication-old', 'unrelated'):
+            (self.output/name).mkdir()
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'retained inputs'):
+                self.prepare(update, self.output/name)
+        contents = set(self.output.iterdir())
+        for previous, output in ((self.output, self.output), (first/'site', self.output),
+                                 (first, first), (first, first/'nested')):
+            with self.subTest(previous=previous, output=output), \
+                    self.assertRaisesRegex(ValueError, 'retained inputs'):
+                self.prepare(update, previous, output=output)
+        for previous in (update, update/'repository'):
+            with self.subTest(previous=previous), self.assertRaisesRegex(ValueError, 'signed input'):
+                self.prepare(update, previous)
+        self.assertEqual(set(self.output.iterdir()), contents)
+        self.assertFalse((first/'nested').exists())
 
 
 def sha256(path):

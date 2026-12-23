@@ -4,6 +4,7 @@ from datetime import datetime, timedelta, timezone
 from email.parser import Parser
 from email.utils import parsedate_to_datetime
 import gzip
+import hashlib
 import json
 from pathlib import Path, PurePosixPath
 import re
@@ -27,15 +28,26 @@ def public_base(value):
     return value
 
 
+def release_date(fields):
+    try:
+        date, = fields.get_all('Date', [])
+        created = parsedate_to_datetime(date)
+    except (TypeError, ValueError, IndexError, OverflowError):
+        created = None
+    if created is None or created.tzinfo is None:
+        raise ValueError('Publication requires one valid Date with a time zone')
+    return created
+
+
 def rolling_release(data, *, now=None, minimum_hours=24):
     fields = Parser().parsestr(data.decode('utf-8'))
     now = now or datetime.now(timezone.utc)
+    created = release_date(fields)
     try:
-        created = parsedate_to_datetime(fields['Date'])
         expires = parsedate_to_datetime(fields['Valid-Until'])
     except (TypeError, ValueError, IndexError):
         raise ValueError('Online publication requires dated, expiring Release metadata') from None
-    if (created.tzinfo is None or expires.tzinfo is None
+    if (expires.tzinfo is None
             or created > now + timedelta(minutes=5)
             or expires <= created or expires - now < timedelta(hours=minimum_hours)):
         raise ValueError('Release metadata is not ready for a fresh online publication')
@@ -84,13 +96,15 @@ def add_hash_indexes(repository, release):
 
 
 def retain_previous(previous, expected, site):
-    if sha256(previous / 'manifest.json') != expected:
+    manifest = (previous / 'manifest.json').read_bytes()
+    if hashlib.sha256(manifest).hexdigest() != expected:
         raise ValueError('Previous publication manifest does not match the selected input')
-    value = json.loads((previous / 'manifest.json').read_bytes())
+    value = json.loads(manifest)
     if (value.get('kind'), value.get('status')) != ('apt-publication', 'prepared'):
         raise ValueError('Previous input must be a prepared APT publication')
     if file_inventory(previous / 'site') != value['files']:
         raise ValueError('Previous publication changed after preparation')
+    check_release_order(previous, site / 'apt/dists/trixie/Release')
     retained = []
     for row in value['files']:
         name = row['file']
@@ -106,8 +120,31 @@ def retain_previous(previous, expected, site):
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(previous / 'site' / name, target)
+            if sha256(target) != row['sha256']:
+                raise ValueError('Previous publication changed during retention')
             retained.append(name)
     return retained
+
+
+def check_release_order(previous, release):
+    """Compare with a verified previous site, which may itself have expired."""
+    try:
+        old = Parser().parsestr((previous / 'site/apt/dists/trixie/Release').read_text(encoding='utf-8'))
+        new = Parser().parsestr(release.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raise ValueError('Release order needs a valid Date in both publications') from None
+    if release_date(new) < release_date(old):
+        raise ValueError('Release Date is older than the previous publication. Sign a freshly dated Release')
+
+
+def check_previous_location(previous, output, source):
+    if previous.is_relative_to(source) or source.is_relative_to(previous):
+        raise ValueError('Retained publication must be separate from the signed input')
+    # A completed result may share the output directory: each run stages and
+    # publishes under its own new sibling name and only reads the previous one.
+    completed = previous.parent == output and previous.name.startswith('karyo-apt-publication-')
+    if output.is_relative_to(previous) or (previous.is_relative_to(output) and not completed):
+        raise ValueError('Publication output must be separate from retained inputs')
 
 
 def prepare_publication(args):
@@ -122,8 +159,8 @@ def prepare_publication(args):
     previous = Path(args.previous).resolve(strict=True) if args.previous else None
     if bool(previous) != bool(args.previous_manifest_sha256):
         raise ValueError('Retained publication needs its explicit manifest SHA256')
-    if previous and (previous.is_relative_to(output) or output.is_relative_to(previous)):
-        raise ValueError('Publication output must be separate from retained inputs')
+    if previous:
+        check_previous_location(previous, output, source)
     output.mkdir(parents=True, exist_ok=True)
     job = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8]
     staged = output / ('.partial-publication-'+job)
