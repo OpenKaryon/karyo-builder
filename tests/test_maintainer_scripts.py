@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest.mock import patch
 
+from karyo_builder.cli import resolve_inputs
 from karyo_builder.container import install_maintainer_scripts
-from karyo_builder.recipe import parse_recipe
+from karyo_builder.recipe import parse_recipe, validate_package
 
 
 class ScriptRecipeTest(unittest.TestCase):
@@ -35,6 +37,79 @@ class ScriptRecipeTest(unittest.TestCase):
                 self.recipe["package"]["maintainer_scripts"] = {"postinst": value}
                 with self.assertRaises(ValueError):
                     parse_recipe(json.dumps(self.recipe).encode(), Path.cwd())
+
+
+class PackageMetadataTest(unittest.TestCase):
+    def setUp(self):
+        self.recipe = json.loads((Path(__file__).resolve().parent / "fixtures/runtime.json").read_text())
+        self.package = self.recipe["package"]
+
+    def parse(self):
+        return parse_recipe(json.dumps(self.recipe).encode(), Path.cwd())["package"]
+
+    def test_repeated_fields_are_rejected_in_single_and_set_recipes(self):
+        self.package["maintainer_scripts"] = {"postinst": "hooks/second"}
+        valid = json.dumps(self.recipe)
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            good, bad = root / "good.json", root / "bad.json"
+            other = json.loads(valid)
+            other["package"]["name"] = "fixture-other"
+            good.write_text(json.dumps(other), encoding="utf-8")
+            for key, original, repeated in (
+                ("depends", '"depends": []', '"depends": ["libc6"], "depends": []'),
+                ("postinst", '"postinst": "hooks/second"',
+                 '"postinst": "hooks/first", "postinst": "hooks/second"'),
+            ):
+                self.assertIn(original, valid)
+                bad.write_text(valid.replace(original, repeated), encoding="utf-8")
+                for paths in ([bad], [good, bad]):
+                    with (self.subTest(key=key, count=len(paths)),
+                          patch("karyo_builder.cli.command", return_value="fixture-revision"),
+                          self.assertRaisesRegex(ValueError, "Duplicate package recipe field: " + key)):
+                        resolve_inputs(paths, source_override=root)
+
+    def test_version_structure_is_checked_without_rejecting_ordinary_forms(self):
+        for version in ("0", "0.1.0-1", "1:2.0-1", "1.0~rc1-1+b1", "1.0-rc1-2", "1:2:3-1"):
+            with self.subTest(version=version):
+                self.package["version"] = version
+                self.assertEqual(self.parse()["version"], version)
+        for version in ("1:", "1.0-", "1.0:2", "1a:2", "1:beta"):
+            with self.subTest(version=version):
+                self.package["version"] = version
+                with self.assertRaisesRegex(ValueError, "package version"):
+                    self.parse()
+
+    def test_dependency_syntax_is_checked_without_rejecting_ordinary_forms(self):
+        valid = ["libc6", "libc6 (>= 2.34)", "libc6(>=2.34)", "python3:any (>= 3.12~)",
+                 "default-mta | mail-transport-agent", "libc6 (>= 2.34), libstdc++6",
+                 "karyo-data (= 1:0.1.0-1)", "legacy (> 1)", "legacy (1)"]
+        self.package["depends"] = valid
+        self.assertEqual(self.parse()["depends"], valid)
+        for entry in ("libc6 >= 2.34", "libc6 (>= 2.34", "libc6 (=> 2.34)", "libc6 (>= )", "libc6 (>= 1:)",
+                      "libc6,", "libc6 || musl", "libc6 [amd64]", "${shlibs:Depends}", "two words"):
+            with self.subTest(entry=entry):
+                self.package["depends"] = [entry]
+                with self.assertRaisesRegex(ValueError, "package.depends entry"):
+                    self.parse()
+
+    def test_versioned_provides_requires_equality(self):
+        for operator in (">=", "<<", ""):
+            with self.subTest(operator=operator):
+                self.package["provides"] = [f"fixture-tool, fixture-api ({operator} 1.0)"]
+                with self.assertRaisesRegex(ValueError, "exact version"):
+                    validate_package(self.package, relationships=("provides",))
+
+    def test_optional_relationships_reject_alternatives_and_bad_syntax(self):
+        for key in ("provides", "conflicts"):
+            with self.subTest(key=key):
+                self.package[key] = ["fixture-api (= 1.0)", "fixture-tool"]
+                validate_package(self.package, relationships=(key,))
+                for entry in ("fixture-api | fixture-tool", "fixture-api (= )"):
+                    self.package[key] = [entry]
+                    with self.assertRaisesRegex(ValueError, f"package.{key} entry"):
+                        validate_package(self.package, relationships=(key,))
+                del self.package[key]
 
 
 class ScriptStagingTest(unittest.TestCase):

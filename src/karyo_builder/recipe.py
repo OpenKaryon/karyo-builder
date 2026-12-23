@@ -4,6 +4,23 @@ import json
 import re
 from pathlib import Path
 
+PACKAGE_NAME = r"[a-z0-9][a-z0-9+.-]+"
+# A colon needs a numeric epoch, and a trailing hyphen leaves an empty revision.
+VERSION = r"(?:[0-9]+:[0-9][A-Za-z0-9.+:~-]*|[0-9][A-Za-z0-9.+~-]*)(?<!-)"
+# Obsolete or omitted operators remain accepted because dpkg only warns about them.
+RELATION = re.compile(
+    rf"{PACKAGE_NAME}(?::[a-z0-9][a-z0-9-]*)?"
+    rf"(?:[ \t]*\([ \t]*(?P<operator><<|<=|>=|>>|[<>=])?[ \t]*{VERSION}[ \t]*\))?")
+
+
+def unique(pairs):
+    value = {}
+    for key, item in pairs:
+        if key in value:
+            raise ValueError(f"Duplicate package recipe field: {key}")
+        value[key] = item
+    return value
+
 
 def fields(value, expected, location):
     if not isinstance(value, dict) or set(value) != set(expected):
@@ -18,6 +35,22 @@ def text(value, location):
     return value
 
 
+def relation(value, field):
+    """Check binary control syntax, including comma-separated entries."""
+    location = f"package.{field} entry"
+    text(value, location)
+    for clause in value.split(","):
+        choices = clause.split("|")
+        if len(choices) > 1 and field in {"breaks", "conflicts", "provides", "replaces"}:
+            raise ValueError(f"{location} cannot contain alternatives")
+        for choice in choices:
+            match = RELATION.fullmatch(choice.strip(" \t"))
+            if not match:
+                raise ValueError(f"{location} is not a valid Debian package relationship")
+            if field == "provides" and "(" in choice and match["operator"] != "=":
+                raise ValueError(f"{location} requires an exact version")
+
+
 def load_recipe(path):
     path = Path(path).resolve(strict=True)
     return parse_recipe(path.read_bytes(), path.parent)
@@ -25,7 +58,7 @@ def load_recipe(path):
 
 def parse_recipe(data, directory):
     """Validate an already captured UTF-8 recipe against its original directory."""
-    recipe = json.loads(data.decode("utf-8"))
+    recipe = json.loads(data.decode("utf-8"), object_pairs_hook=unique)
     fields(recipe, ("schema", "source", "package", "build"), "recipe")
     if type(recipe["schema"]) is not int or recipe["schema"] != 1:
         raise ValueError("Only package recipe schema 1 is supported")
@@ -74,9 +107,9 @@ def validate_package(package, *, allow_scripts=True, relationships=()):
             raise ValueError("Maintainer scripts must use canonical paths inside the captured Git source")
     for key in ("name", "version", "architecture", "maintainer", "description", "section"):
         text(package[key], f"package.{key}")
-    if not re.fullmatch(r"[a-z0-9][a-z0-9+.-]+", package["name"]):
+    if not re.fullmatch(PACKAGE_NAME, package["name"]):
         raise ValueError("Invalid Debian package name")
-    if not re.fullmatch(r"[0-9][A-Za-z0-9.+:~\-]*", package["version"]):
+    if not re.fullmatch(VERSION, package["version"]):
         raise ValueError("Invalid Debian package version")
     if package["architecture"] != "amd64":
         raise ValueError("The first package stage supports amd64")
@@ -85,10 +118,10 @@ def validate_package(package, *, allow_scripts=True, relationships=()):
     if not isinstance(package["depends"], list):
         raise ValueError("package.depends must be a list")
     for dependency in package["depends"]:
-        text(dependency, "package.depends entry")
+        relation(dependency, "depends")
     for relationship in relationships:
         if relationship in package:
             if not isinstance(package[relationship], list):
                 raise ValueError("package." + relationship + " must be a list")
             for entry in package[relationship]:
-                text(entry, "package." + relationship + " entry")
+                relation(entry, relationship)
