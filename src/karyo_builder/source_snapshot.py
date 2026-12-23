@@ -12,6 +12,7 @@ import posixpath
 import re
 import subprocess
 import tarfile
+import tempfile
 from urllib.parse import urljoin, urlsplit
 import uuid
 
@@ -88,13 +89,17 @@ def invocation(cache, *args):
             "--git-dir=" + str(cache), *args]
 
 
+class SourceTimeout(RuntimeError):
+    """The source Git process was stopped at its time limit."""
+
+
 def git(cache, *args, timeout=300, check=True, context=None):
     context = context or args[0]
     try:
         result = subprocess.run(invocation(cache, *args), env=environment(),
                                 capture_output=True, timeout=timeout)
     except subprocess.TimeoutExpired:
-        raise RuntimeError(f"Source Git {context} timed out after {timeout} seconds") from None
+        raise SourceTimeout(f"Source Git {context} timed out after {timeout} seconds") from None
     if check and result.returncode:
         raise RuntimeError(f"Source Git {context} failed with status {result.returncode}")
     return result
@@ -133,8 +138,13 @@ def cache_repository(root, url, revision, fetch, held=None):
         if not cache.exists():
             if not fetch:
                 raise ValueError("Pinned source is not cached; explicitly use --fetch to download dependencies")
-            git(cache, "init", "--bare", "--object-format=sha1", str(cache))
-            (cache / "karyo-source-url").write_text(url + "\n", encoding="utf-8")
+            # Publish only a complete repository with its identity marker, so an
+            # interrupted initialization cannot block every later attempt.
+            with tempfile.TemporaryDirectory(prefix=key + ".partial-", dir=root) as staging:
+                initial = Path(staging) / "source.git"
+                git(initial, "init", "--bare", "--object-format=sha1", str(initial))
+                (initial / "karyo-source-url").write_text(url + "\n", encoding="utf-8")
+                initial.rename(cache)
         marker = cache / "karyo-source-url"
         if marker.is_symlink() or marker.read_text(encoding="utf-8") != url + "\n":
             raise ValueError("Source cache identity does not match the recipe URL")
@@ -142,10 +152,20 @@ def cache_repository(root, url, revision, fetch, held=None):
         if not exists:
             if not fetch:
                 raise ValueError("Pinned revision is absent from the offline source cache")
+            shallow_lock = cache / "shallow.lock"
+            if os.path.lexists(shallow_lock):
+                raise RuntimeError("Source cache already has a Git shallow lock")
             # Automatic maintenance could prune unreferenced objects that an
             # ancestor export is still reading, or outlive the cache lock.
-            long_git(cache, "fetch", "--no-auto-gc", "--depth=1", "--no-tags",
-                     "--no-recurse-submodules", url, revision, revision=revision)
+            try:
+                long_git(cache, "fetch", "--no-auto-gc", "--depth=1", "--no-tags",
+                         "--no-recurse-submodules", url, revision, revision=revision)
+            except SourceTimeout:
+                # The killed fetch could not clean up. We still hold the
+                # builder lock and checked that no lock predated this fetch.
+                if shallow_lock.is_file() and not shallow_lock.is_symlink():
+                    shallow_lock.unlink(missing_ok=True)
+                raise
         actual = git(cache, "rev-parse", "--verify", revision + "^{commit}").stdout.decode().strip()
         if actual != revision:
             raise ValueError("Source identity is not the requested commit")

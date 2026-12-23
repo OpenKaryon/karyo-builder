@@ -265,6 +265,55 @@ class SnapshotTest(unittest.TestCase):
                     self.assertEqual(str(error.exception), f"Source Git {operation} of {revision} {outcome}")
                 self.assertFalse(list(self.cache.glob("*.lock")))
 
+    def test_interrupted_cache_initialization_and_fetch_can_be_retried(self):
+        upstream = self.root / "upstream repository.git"
+        git(upstream, "init", "--bare", "--object-format=sha1", str(upstream))
+        revision = self.commit(upstream, {"code": b"source"})
+        run = subprocess.run
+        for operation in ("init", "fetch"):
+            root = self.root / ("shared cache " + operation)
+            root.mkdir()
+            repository = root / (hashlib.sha256(URL.encode()).hexdigest() + ".git")
+            interrupted = []
+
+            def runner(command, **kwargs):
+                if operation in command and not interrupted:
+                    interrupted.append(operation)
+                    if operation == "init":
+                        run(command, **kwargs)
+                    else:
+                        # SIGKILL leaves the lock Git holds during a shallow fetch.
+                        (repository / "shallow.lock").touch()
+                    raise subprocess.TimeoutExpired(command, kwargs["timeout"])
+                if "fetch" in command:
+                    # Run the real fetch against the offline fixture repository.
+                    command = [str(upstream) if part == URL else part for part in command]
+                    index = command.index("fetch")
+                    command[index:index] = ["-c", "protocol.file.allow=always"]
+                return run(command, **kwargs)
+
+            with self.subTest(operation=operation), \
+                    patch("karyo_builder.source_snapshot.subprocess.run", side_effect=runner):
+                with self.assertRaisesRegex(RuntimeError, "timed out"):
+                    with cache_repository(root, URL, revision, True):
+                        self.fail("An interrupted operation must not yield a cache")
+                with cache_repository(root, URL, revision, True) as cache:
+                    self.assertEqual(git(cache, "cat-file", "blob", revision + ":code").stdout, b"source")
+                self.assertEqual(list(root.iterdir()), [repository])
+
+    def test_fetch_preserves_a_preexisting_git_lock(self):
+        repository = self.root / (hashlib.sha256(URL.encode()).hexdigest() + ".git")
+        git(repository, "init", "--bare", "--object-format=sha1", str(repository))
+        (repository / "karyo-source-url").write_text(URL + "\n")
+        lock = repository / "shallow.lock"
+        lock.write_bytes(b"other writer")
+        with patch("karyo_builder.source_snapshot.long_git") as fetch:
+            with self.assertRaisesRegex(RuntimeError, "already has a Git shallow lock"):
+                with cache_repository(self.root, URL, "a" * 40, True):
+                    self.fail("A busy cache must not be used")
+            fetch.assert_not_called()
+        self.assertEqual(lock.read_bytes(), b"other writer")
+
     def test_long_timeout_is_configurable_and_bounded(self):
         revision = self.commit(self.repo, {"code": b"source"})
         with patch.dict(os.environ, {"KARYO_SOURCE_GIT_TIMEOUT": "901"}), \
