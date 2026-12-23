@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Reject inconsistent native build receipts before publishing them."""
+import contextlib
 import copy
 import hashlib
+import io
 import json
 from pathlib import Path
+import shutil
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from karyo_builder.source_package import validate_receipt, validate_source_image
+from karyo_builder.source_package import build_source_package, validate_receipt, validate_source_image
 
 
 class SourceReceiptTest(unittest.TestCase):
@@ -95,3 +101,72 @@ class SourceReceiptTest(unittest.TestCase):
             "ID": "ubuntu", "VERSION_ID": "26.04", "VERSION_CODENAME": "resolute"}))
         with self.assertRaisesRegex(ValueError, "different distribution"):
             validate_receipt(self.receipt, self.spec, self.root)
+
+    def build(self, output, interrupted=None):
+        """Run the host stage with a stand-in for the container's /output writes."""
+        write_text, rename = Path.write_text, Path.rename
+
+        def capture(recipe, inputs):
+            inputs.mkdir()
+            (inputs / "original-recipe.json").write_bytes(b"{}\n")
+            return self.spec, "a" * 64
+
+        def native(invocation, **options):
+            target = next(item for item in invocation if item.endswith(",target=/output"))
+            staged = Path(target.removeprefix("type=bind,source=").removesuffix(",target=/output"))
+            for path in self.root.iterdir():
+                if path.is_file():
+                    shutil.copyfile(path, staged / path.name)
+            (staged / "environment.json").write_bytes(b'["fixture=1"]\n')
+            (staged / "result.json").write_bytes(json.dumps(self.receipt).encode())
+            return subprocess.CompletedProcess(invocation, 0)
+
+        def interrupted_write(path, data, **options):
+            if path.name != interrupted:
+                return write_text(path, data, **options)
+            write_text(path, data[:len(data) // 2], **options)
+            raise OSError("synthetic interruption")
+
+        def interrupted_rename(path, target):
+            if interrupted == "publication" and target.name.startswith("karyo-source-package-"):
+                raise OSError("synthetic interruption")
+            return rename(path, target)
+
+        image = json.dumps([{"Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "amd64"}])
+        args = SimpleNamespace(recipe="recipe.json", output=output, image="fixture", jobs=1)
+        with (patch("karyo_builder.source_package.capture_recipe", side_effect=capture),
+              patch("karyo_builder.source_package.command", return_value=image),
+              patch("subprocess.run", side_effect=native),
+              patch.object(Path, "write_text", interrupted_write),
+              patch.object(Path, "rename", interrupted_rename),
+              contextlib.redirect_stdout(io.StringIO())):
+            build_source_package(args)
+
+    def test_complete_build_publishes_every_binary_package(self):
+        self.spec["source"]["version"] = "1:1.0-1"
+        self.receipt["version"] = "1:1.0-1+qa1"
+        name, data = "fixture-data_1.0-1+qa1_all.deb", b"shared data"
+        (self.root / name).write_bytes(data)
+        self.receipt["artifacts"].append({"file": name, "sha256": hashlib.sha256(data).hexdigest(),
+            "bytes": len(data), "package": "fixture-data", "architecture": "all"})
+        self.receipt["binaries"]["fixture-data"] = name
+        self.build(self.root / "out")
+        published, = (self.root / "out").iterdir()
+        self.assertTrue(published.name.startswith("karyo-source-package-"))
+        manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual((manifest["status"], manifest["version"]), ("success", "1:1.0-1+qa1"))
+        self.assertEqual(manifest["binaries"], {"fixture": "fixture.deb", "fixture-data": name})
+        self.assertEqual((published / "SHA256SUMS").read_text().splitlines(),
+                         [item["sha256"] + "  " + item["file"] for item in self.receipt["artifacts"]])
+
+    def test_interrupted_publication_does_not_retain_a_success_manifest(self):
+        for interrupted in ("manifest.json", "SHA256SUMS", "publication"):
+            with self.subTest(interrupted=interrupted):
+                output = self.root / ("out-" + interrupted)
+                with self.assertRaisesRegex(OSError, "synthetic interruption"):
+                    self.build(output, interrupted)
+                failed, = output.iterdir()
+                self.assertTrue(failed.name.startswith(".failed-source-"))
+                self.assertFalse((failed / "manifest.json").exists())
+                for name in ("build.log", "result.json", "fixture.deb"):
+                    self.assertTrue((failed / name).is_file())

@@ -125,6 +125,8 @@ def build_source_package(args):
             failed = output / (".failed-source-" + job)
             if failed.parent != output or staged.parent != output:
                 raise ValueError("Failed build output escaped its selected directory")
+            # The manifest claims success and may predate the interruption.
+            (staged / "manifest.json").unlink(missing_ok=True)
             staged.rename(failed)
             print(f"Failed source build retained at {failed}")
             raise
