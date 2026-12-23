@@ -9,6 +9,47 @@ from .image_recipe import parse_image_recipe
 from .recipe import load_recipe
 
 
+ALTERNATIVE = re.compile(r'([a-z0-9][a-z0-9+.-]+)(?::([a-z0-9-]+))?\s*'
+                         r'(?:\(\s*(<<|<=|=|>=|>>)\s*([^\s()]+)\s*\))?')
+
+
+def viable_alternatives(name, clause, packages):
+    """Return local names and external expressions, in preference order, that may satisfy a clause."""
+    viable, problems = [], []
+    for alternative in (part.strip() for part in clause.split('|')):
+        match = ALTERNATIVE.fullmatch(alternative)
+        other = match[1] if match else alternative
+        if not other or (not match and other.startswith('karyo-')):
+            raise ValueError('Unsupported local dependency expression in ' + name)
+        if not other.startswith('karyo-') and other not in packages:
+            # External packages are resolved later against the Debian snapshot.
+            viable.append(alternative)
+        elif other not in packages:
+            problems.append(f'{name} requires an absent recipe: {other}')
+        elif match[2] not in (None, 'amd64'):
+            # Recipes are native amd64 and cannot declare "Multi-Arch: allowed" for :any.
+            problems.append(f'{name} needs {alternative}, unavailable from a native recipe')
+        elif match[3] and subprocess.run(['dpkg', '--compare-versions', packages[other]['version'], match[3],
+                                          match[4]], check=False).returncode:
+            problems.append(f'{name} needs {alternative}, selected {packages[other]["version"]}')
+        else:
+            viable.append(other)
+    if not viable:
+        raise ValueError('; '.join(problems))
+    return viable
+
+
+def dependency_closure(selected, requirements):
+    """Add preferred alternatives, settling single-choice dependencies first."""
+    needed = set(selected)
+    while True:
+        unmet = [choices for name in sorted(needed) for choices in requirements.get(name, ())
+                 if needed.isdisjoint(choices)]
+        if not unmet:
+            return needed & requirements.keys()
+        needed.add(min(unmet, key=len)[0])
+
+
 def check_cohort(recipes, images, indexes=()):
     packages = {}
     for recipe in recipes:
@@ -20,31 +61,24 @@ def check_cohort(recipes, images, indexes=()):
     if not packages or not images:
         raise ValueError('Select package recipes and release images')
     versions = {name: row['version'] for name, row in packages.items()}
-    for name, row in packages.items():
-        for relation in row['depends']:
-            match = re.fullmatch(r'(karyo-[a-z0-9+.-]+)(?: \((=|>=|<=|<<|>>) ([^\s)]+)\))?', relation)
-            if not match:
-                if relation.startswith('karyo-'):
-                    raise ValueError('Unsupported local dependency expression in ' + name)
-                continue
-            other, operator, requested = match.groups()
-            if other not in versions:
-                raise ValueError(f'{name} requires an absent recipe: {other}')
-            if operator and subprocess.run(['dpkg', '--compare-versions', versions[other], operator,
-                                            requested], check=False).returncode:
-                raise ValueError(f'{name} needs {relation}, selected {versions[other]}')
+    # Recipe entries are copied verbatim into Depends, so one entry may hold several clauses.
+    requirements = {name: [viable_alternatives(name, clause, packages)
+                           for relation in row['depends'] for clause in relation.split(',')]
+                    for name, row in packages.items()}
     report = {}
     needed = set()
     for image in images:
         edition = image['edition']
         if edition in report:
             raise ValueError('Duplicate release edition')
-        selected = set()
+        selected, external = set(), set()
         for selector in image['packages']:
-            if not selector.startswith('karyo-'):
-                continue
             qualified, _, pin = selector.partition('=')
             name, _, arch = qualified.partition(':')
+            if not selector.startswith('karyo-'):
+                if name not in packages and arch in ('', image['architecture']):
+                    external.add(name)
+                continue
             if not pin or versions.get(name) != pin:
                 raise ValueError(f'{edition} selector differs from package recipe: {selector}')
             if packages[name]['architecture'] not in (arch or image['architecture'], 'all'):
@@ -53,25 +87,23 @@ def check_cohort(recipes, images, indexes=()):
         if not selected:
             raise ValueError('No distribution packages selected by ' + edition)
         report[edition] = len(selected)
-        needed.update(selected)
-    # Include the dependency closure, even for packages absent from the top-level list.
-    queue = list(needed)
-    while queue:
-        for relation in packages[queue.pop()]['depends']:
-            name = relation.split(' ', 1)[0]
-            if name in packages and name not in needed:
-                queue.append(name)
-                needed.add(name)
+        # Each edition is installed separately, so another edition cannot satisfy its dependencies.
+        needed.update(dependency_closure(selected | external, requirements))
     if indexes:
-        found = set()
+        found = {}
         for text in indexes:
-            for stanza in text.split('\n\n'):
+            for stanza in re.split(r'\n(?:[ \t]*\n)+', text.strip()):
                 row = Parser().parsestr(stanza)
-                found.add((row.get('Package'), row.get('Version'), row.get('Architecture')))
-        missing = [name for name in sorted(needed)
-                   if (name, versions[name], packages[name]['architecture']) not in found]
+                identity = (row.get('Package'), row.get('Version'), row.get('Architecture'))
+                found.setdefault(identity, set()).update(
+                    value.strip().lower() for value in row.get_all('SHA256', []))
+        identities = {name: (name, versions[name], packages[name]['architecture']) for name in sorted(needed)}
+        missing = [name for name, identity in identities.items() if identity not in found]
         if missing:
             raise ValueError('Missing release binaries in supplied indexes: ' + ', '.join(missing))
+        conflicts = [name for name, identity in identities.items() if len(found[identity]) > 1]
+        if conflicts:
+            raise ValueError('Conflicting release binaries in supplied indexes: ' + ', '.join(conflicts))
     return {'editions': report, 'recipes': len(packages), 'required_binaries': len(needed),
             'index_comparison': 'matched' if indexes else 'not-run'}
 
