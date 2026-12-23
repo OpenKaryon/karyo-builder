@@ -72,6 +72,8 @@ def control_inventory(archive):
 
 
 def main():
+    # The collecting host may have a different UID from this isolated process.
+    os.umask(0o022)
     recipe = json.loads(Path('/input/vendor-recipe.json').read_text()); validate_recipe(recipe)
     distribution = validate_target(Path('/etc/os-release').read_text())
     assert subprocess.check_output(['dpkg', '--print-architecture'], text=True).strip() == 'amd64'

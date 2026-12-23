@@ -1,17 +1,22 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
 import copy
 import hashlib
 import io
 import json
 import os
 from pathlib import Path
+import stat
+import subprocess
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from karyo_builder.vendor_container import select_members
 from karyo_builder.vendor_recipe import capture_recipe, validate_recipe
-from karyo_builder.vendor_package import validate_receipt
+from karyo_builder.vendor_package import build_vendor_package, validate_receipt
 
 
 def spec():
@@ -115,6 +120,73 @@ class VendorTarTest(unittest.TestCase):
     def test_direct_selection_still_rejects_escape_paths(self):
         with tempfile.TemporaryDirectory() as temp, self.archive([]) as archive:
             with self.assertRaises(ValueError): select_members(archive, Path(temp), ['../escape'])
+
+
+@unittest.skipIf(os.name == 'nt', 'native output permissions')
+class VendorOutputTest(unittest.TestCase):
+    def build(self, root, *, status=0, link=False):
+        """Run the host stage with a stand-in for the container's /output writes."""
+        value = spec()
+        for item, name in ((value['inputs'][0], 'test.deb'), (value['licenses'][0], 'LICENSE')):
+            (root/name).write_bytes(b'fixture'); item['sha256'] = hashlib.sha256(b'fixture').hexdigest()
+        (root/'recipe.json').write_text(json.dumps(value))
+        output = root/'result'; seen = {}
+
+        def native(invocation, **options):
+            target = next(item for item in invocation if item.endswith(',target=/output'))
+            exchange = Path(target.removeprefix('type=bind,source=').removesuffix(',target=/output'))
+            seen.update(invocation=invocation, exchange=exchange, mode=stat.S_IMODE(exchange.stat().st_mode),
+                        parent_mode=stat.S_IMODE(exchange.parent.stat().st_mode))
+            inputs = exchange.parent / 'input'
+            self.assertIn('type=bind,source=' + str(inputs) + ',target=/input,readonly', invocation)
+            for path in [inputs, *inputs.rglob('*')]:
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o755 if path.is_dir() else 0o644)
+            (exchange/'karyo-vendor-test_1.0-1_amd64.deb').write_bytes(b'package')
+            (exchange/'environment.txt').write_text('fixture=1\n')
+            if link: (exchange/'result.json').symlink_to(root/'recipe.json')
+            else: (exchange/'result.json').write_text(json.dumps({'distribution': {}}))
+            return subprocess.CompletedProcess(invocation, status)
+
+        image = json.dumps([{'Id': 'sha256:'+'a'*64, 'Os': 'linux', 'Architecture': 'amd64'}])
+        args = SimpleNamespace(recipe=root/'recipe.json', output=output, image='fixture', jobs=1)
+        artifact = {'file': 'karyo-vendor-test_1.0-1_amd64.deb', 'sha256': hashlib.sha256(b'package').hexdigest()}
+        error = None
+        with (patch('karyo_builder.vendor_package.command', return_value=image),
+              patch('karyo_builder.vendor_package.validate_receipt', return_value=artifact),
+              patch('subprocess.run', side_effect=native), contextlib.redirect_stdout(io.StringIO())):
+            try: build_vendor_package(args)
+            except (RuntimeError, ValueError) as caught: error = caught
+        retained, = output.iterdir()
+        return seen, retained, error
+
+    def test_container_writes_only_to_a_private_exchange_without_capabilities(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); previous = os.umask(0o077)
+            try: seen, retained, error = self.build(root)
+            finally: os.umask(previous)
+            self.assertIsNone(error)
+            self.assertEqual((seen['mode'], seen['parent_mode']), (0o733, 0o700))
+            self.assertFalse(seen['exchange'].is_relative_to(root/'result'))
+            self.assertFalse(seen['exchange'].exists())
+            self.assertIn('--cap-drop=ALL', seen['invocation'])
+            self.assertFalse([item for item in seen['invocation'] if item.startswith(('--cap-add', '--user', '--privileged'))])
+            self.assertEqual((retained/'karyo-vendor-test_1.0-1_amd64.deb').read_bytes(), b'package')
+            self.assertEqual({path.name for path in retained.iterdir()},
+                {'build.log', 'karyo-vendor-test_1.0-1_amd64.deb', 'environment.txt',
+                 'result.json', 'manifest.json', 'SHA256SUMS', 'original-recipe.json'})
+
+    def test_failed_container_keeps_partial_results_and_its_status(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, retained, error = self.build(Path(temp).resolve(), status=7)
+            self.assertIsInstance(error, RuntimeError); self.assertIn('status 7', str(error))
+            self.assertTrue(retained.name.startswith('.failed-vendor-'))
+            self.assertEqual((retained/'karyo-vendor-test_1.0-1_amd64.deb').read_bytes(), b'package')
+
+    def test_linked_container_output_is_rejected_before_copying(self):
+        with tempfile.TemporaryDirectory() as temp:
+            _, retained, error = self.build(Path(temp).resolve(), link=True)
+            self.assertIsInstance(error, ValueError); self.assertIn('regular files', str(error))
+            self.assertEqual([path.name for path in retained.iterdir()], ['build.log'])
 
 
 class VendorReceiptTest(unittest.TestCase):

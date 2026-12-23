@@ -138,18 +138,23 @@ def install(root, catalog, *, prefix='karyo-vendors', source_ids=None):
     return value
 
 
-def apt_options(root, architecture):
+def apt_options(root, architecture, source_file=None):
+    """Use every captured source, or only the named one for package selection."""
     root = Path(root)
-    return ['-o', 'Dir::Etc::sourcelist=-', '-o', 'Dir::Etc::sourceparts=' + str(root / 'sources'),
+    sourcelist, sourceparts = (('-', root / 'sources') if source_file is None
+                               else (root / 'sources' / source_file, '-'))
+    return ['-o', 'Dir::Etc::sourcelist=' + str(sourcelist), '-o', 'Dir::Etc::sourceparts=' + str(sourceparts),
             '-o', 'Dir::Etc::preferences=-', '-o', 'Dir::Etc::preferencesparts=' + str(root / 'preferences'),
             '-o', 'Dir::State::lists=' + str(root / 'lists'), '-o', 'Dir::State::status=' + str(root / 'status'),
             '-o', 'Dir::Cache=' + str(root / 'cache'), '-o', 'Acquire::Languages=none',
+            '-o', 'Dir::Cache::pkgcache=', '-o', 'Dir::Cache::srcpkgcache=',
             '-o', 'APT::Architecture=' + architecture, '-o', 'APT::Update::Error-Mode=any']
 
 
 def run(args, *, log=None, **kwargs):
+    # Callers parse this output, so translated field names must not appear.
     result = subprocess.run(list(map(str, args)), text=True, stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, **kwargs)
+                            stderr=subprocess.STDOUT, env=dict(os.environ, LC_ALL='C'), **kwargs)
     if log is not None:
         with Path(log).open('a') as stream:
             stream.write(result.stdout)
@@ -238,6 +243,9 @@ def _capture(destination, catalog, *, versions=None, cache=None, root_ready=Fals
     (root / 'update.log').write_text(run(['apt-get', *options, 'update'], log=log))
     records = []
     for row in value['repositories']:
+        # Origin pins and URI prefixes cannot tell apart suites on one server.
+        # Expose only the declaring source so another release is never a candidate.
+        options = apt_options(root, architecture, row['source_file'])
         for name in row['packages']:
             policy = run(['apt-cache', *options, 'policy', name], log=log)
             candidate = re.search(r'^\s*Candidate: (\S+)', policy, re.M)

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Build inert optional vendor data packages in a native offline container."""
+import contextlib
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -53,6 +54,18 @@ def validate_receipt(result, recipe, staged):
     return item
 
 
+def collect_output(exchange, staged, expected):
+    """Copy container results into staging as files owned by the invoking user."""
+    paths = sorted(exchange.iterdir())
+    for path in paths:
+        if (path.name not in expected or path.is_symlink() or not path.is_file()
+                or path.stat().st_nlink != 1):
+            raise ValueError('Vendor container output must be new regular files')
+    for path in paths:
+        with path.open('rb') as source, (staged / path.name).open('xb') as destination:
+            shutil.copyfileobj(source, destination)
+
+
 def build_vendor_package(args):
     with tempfile.TemporaryDirectory(prefix='karyo-vendor-') as temporary:
         inputs = Path(temporary)/'input'
@@ -63,19 +76,35 @@ def build_vendor_package(args):
         image = json.loads(command(['docker', 'image', 'inspect', args.image]))[0]; image_id = image['Id']
         if image.get('Os') != 'linux' or image.get('Architecture') != 'amd64' or not image_id.startswith('sha256:'):
             raise ValueError('A local immutable Linux amd64 build image is required')
+        # A container without DAC overrides may run under a different UID.
+        # Only the disposable copies behind the private parent are shared.
+        inputs.chmod(0o755)
+        for path in inputs.rglob('*'):
+            path.chmod(0o755 if path.is_dir() else 0o644)
+        exchange = Path(temporary) / 'output'
+        exchange.mkdir()
+        exchange.chmod(0o733)
+        metadata = recipe['package']
+        expected = {'result.json', 'environment.txt',
+                    metadata['name'] + '_' + metadata['version'].replace(':', '%3a') + '_amd64.deb'}
         output = Path(args.output).resolve(); output.mkdir(parents=True, exist_ok=True)
         job = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')+'-'+uuid.uuid4().hex[:8]
         staged = output/('.partial-vendor-'+job); staged.mkdir()
         try:
             invocation = ['docker', 'run', '--rm', '--network=none', '--cpus', str(args.jobs), '--memory=2g',
                 '--pids-limit=128', '--cap-drop=ALL', '--security-opt=no-new-privileges',
-                '--mount', mount(inputs, '/input'), '--mount', mount(staged, '/output', readonly=False),
+                '--mount', mount(inputs, '/input'), '--mount', mount(exchange, '/output', readonly=False),
                 '--workdir=/input', '--env', 'HOME=/tmp/home', '--env', 'LANG=C.UTF-8',
                 '--env', 'SOURCE_DATE_EPOCH='+str(recipe['source_date_epoch']), '--env', 'DPKG_DEB_THREADS_MAX='+str(args.jobs),
                 '--entrypoint', 'python3', image_id, '-m', 'karyo_builder.vendor_container']
             with (staged/'build.log').open('wb') as log:
                 result = subprocess.run(invocation, stdout=log, stderr=subprocess.STDOUT)
-            if result.returncode: raise RuntimeError('Vendor repack exited with status '+str(result.returncode))
+            if result.returncode:
+                # Retain usable partial results without masking the exit status.
+                with contextlib.suppress(OSError, ValueError):
+                    collect_output(exchange, staged, expected)
+                raise RuntimeError('Vendor repack exited with status '+str(result.returncode))
+            collect_output(exchange, staged, expected)
             receipt = json.loads((staged/'result.json').read_text()); artifact = validate_receipt(receipt, recipe, staged)
             manifest = {'schema': 1, 'kind': 'vendor-package', 'status': 'success', 'builder_version': __version__,
                 'recipe_sha256': recipe_hash, 'resolved': recipe, 'captured_inputs': captured, 'runner_sha256': hashes,

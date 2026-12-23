@@ -1,11 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 import hashlib
 import json
+import os
 from pathlib import Path
+import re
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
-from karyo_builder.apt_sources import Catalog, captured_packages, install, sha256
+from karyo_builder.apt_sources import Catalog, capture, captured_packages, install, sha256
 
 
 class AptSourcesTest(unittest.TestCase):
@@ -55,6 +60,52 @@ class AptSourcesTest(unittest.TestCase):
             self.assertIn('Pin-Priority: -1',prefs)
             with self.assertRaisesRegex(ValueError,'captured catalog'):
                 install(output,catalog,source_ids=['undeclared'])
+
+    @unittest.skipIf(os.name == 'nt', 'native APT capture')
+    def test_same_uri_suites_select_their_declared_release_in_c_locale(self):
+        releases={'stable':'1','testing':'2'};updates=[]
+
+        def native(args, **options):
+            if args[0]=='gpg':
+                return subprocess.CompletedProcess(args,0,'pub:\nfpr'+':'*9+'A'*40+':\n')
+            self.assertEqual(options['env']['LC_ALL'],'C')
+            if args[0]=='dpkg-deb':
+                name,version,_=Path(args[2]).stem.split('_')
+                return subprocess.CompletedProcess(args,0,f'Package: {name}\nVersion: {version}\nArchitecture: all\n')
+            # Like APT, offer the highest version from every visible source.
+            settings=dict(arg.split('=',1) for arg in args if '::' in arg)
+            self.assertEqual(settings['Dir::Cache::pkgcache'],'')
+            self.assertEqual(settings['Dir::Cache::srcpkgcache'],'')
+            selected=settings['Dir::Etc::sourcelist']
+            sources=([Path(selected)] if selected!='-'
+                     else sorted(Path(settings['Dir::Etc::sourceparts']).glob('*.sources')))
+            suites={re.search('^Suites: (.+)$',source.read_text(),re.M)[1] for source in sources}
+            version=max(releases[suite] for suite in suites)
+            name=args[-1].partition('=')[0];data=(name+version).encode();output=''
+            filename=f'{name}_{version}_all.deb'
+            if 'update' in args:updates.append(suites)
+            elif 'policy' in args:output=f'{name}:\n  Installed: (none)\n  Candidate: {version}\n'
+            elif '--print-uris' in args:output=f"'https://packages.example.invalid/tools/pool/{filename}' {filename}\n"
+            elif 'show' in args:
+                output=(f'Package: {name}\nVersion: {version}\nArchitecture: all\nSize: {len(data)}\n'
+                        f'SHA256: {hashlib.sha256(data).hexdigest()}\n\n')
+            else:(Path(options['cwd'])/filename).write_bytes(data)
+            return subprocess.CompletedProcess(args,0,output)
+
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);path,row=self.fixture(root)
+            value=json.loads(path.read_text())
+            value['repositories'].append(dict(row,id='next',suite='testing',source_file='next.sources',
+                                              keyring='/usr/share/keyrings/next.asc',packages=['next-tool']))
+            path.write_text(json.dumps(value));catalog=Catalog.load(path)
+            account=SimpleNamespace(pw_uid=os.getuid(),pw_gid=os.getgid())
+            with (patch('subprocess.run',side_effect=native),patch('shutil.which',return_value='tool'),
+                  patch('os.geteuid',return_value=0),patch('os.chown'),patch('pwd.getpwnam',return_value=account),
+                  patch.dict(os.environ,{'LC_ALL':'fr_FR.UTF-8'})):
+                report=capture(root/'capture',catalog)
+            self.assertEqual(updates,[{'stable','testing'}])
+            self.assertEqual([(item['repository'],item['package'],item['version']) for item in report['packages']],
+                             [('tools','example-tool','1'),('next','next-tool','2')])
 
     def test_ambiguous_catalog_does_not_generate_sources(self):
         with tempfile.TemporaryDirectory() as directory:
