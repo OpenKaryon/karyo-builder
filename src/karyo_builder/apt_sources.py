@@ -10,6 +10,7 @@ import re
 import shutil
 import stat
 import subprocess
+import uuid
 from urllib.parse import urlsplit
 
 from .vendor_recipe import unique
@@ -22,6 +23,11 @@ def sha256(path):
 
 def identifier(value):
     return isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9_.-]{0,79}', value)
+
+
+def package_name(value):
+    """Debian names may contain a plus sign, unlike filenames and suites here."""
+    return isinstance(value, str) and re.fullmatch(r'[a-z0-9][a-z0-9+_.-]{0,79}', value)
 
 
 @dataclass(frozen=True)
@@ -64,10 +70,10 @@ class Catalog:
                     or not row['source_file'].endswith('.sources')
                     or row['id'] in seen or row['source_file'] in files or keyring in keyrings):
                 raise ValueError('APT repository paths must be distinct bounded keyring/source names')
-            for field in ('components', 'packages'):
+            for field, valid in (('components', identifier), ('packages', package_name)):
                 items = row[field]
                 if (not isinstance(items, list) or not items or len(items) > 2048
-                        or any(not identifier(item) for item in items) or len(set(items)) != len(items)):
+                        or any(not valid(item) for item in items) or len(set(items)) != len(items)):
                     raise ValueError('APT components and package scopes require distinct identifiers')
             if packages.intersection(row['packages']):
                 raise ValueError('A package requires one declared APT repository owner')
@@ -163,6 +169,17 @@ def run(args, *, log=None, **kwargs):
     return result.stdout
 
 
+def index_record(text):
+    """Accept repeated index records only when they describe the same bytes."""
+    rows = [dict(line.split(': ', 1) for line in stanza.splitlines() if ': ' in line and not line.startswith(' '))
+            for stanza in text.split('\n\n')]
+    rows = [row for row in rows if 'Package' in row]
+    if not rows or any(row.get(field) != rows[0].get(field) for row in rows
+                       for field in ('Package', 'Version', 'Architecture', 'Size', 'SHA256')):
+        raise ValueError('APT index lacks one consistent record for a selected package')
+    return rows[0]
+
+
 def capture(destination, catalog, *, versions=None, cache=None, confidential=False):
     """Keep private source metadata closed without disabling APT's _apt sandbox."""
     if type(confidential) is not bool:
@@ -256,14 +273,13 @@ def _capture(destination, catalog, *, versions=None, cache=None, root_ready=Fals
             match = re.search(r"^'([^']+)'", run(['apt-get', *options, '--print-uris', 'download', selector], log=log), re.M)
             if not match or not match[1].startswith(row['uri'] + '/'):
                 raise ValueError('APT candidate does not belong to its declared repository')
-            metadata = run(['apt-cache', *options, 'show', selector]).split('\n\n')[0]
-            fields = dict(line.split(': ', 1) for line in metadata.splitlines() if ': ' in line and not line.startswith(' '))
+            fields = index_record(run(['apt-cache', *options, 'show', selector]))
             if (fields.get('Package') != name or fields.get('Version') != version
                     or fields.get('Architecture') not in (architecture, 'all')):
                 raise ValueError('APT index identity differs from its selected package')
-            digest = fields['SHA256']
-            if not re.fullmatch(r'[a-f0-9]{64}', digest):
-                raise ValueError('APT package index lacks a valid SHA256')
+            digest, size = fields.get('SHA256', ''), fields.get('Size', '')
+            if not re.fullmatch(r'[a-f0-9]{64}', digest) or not re.fullmatch(r'[0-9]+', size):
+                raise ValueError('APT package index lacks a valid SHA256 or size')
             cached = None if cache is None else Path(cache) / (digest + '.deb')
             if cached is not None and cached.exists():
                 if cached.is_symlink() or sha256(cached) != digest:
@@ -277,20 +293,25 @@ def _capture(destination, catalog, *, versions=None, cache=None, root_ready=Fals
                 if len(added) != 1:
                     raise ValueError('Expected one downloaded APT package')
                 package = added.pop()
-            if sha256(package) != digest or package.stat().st_size != int(fields['Size']):
+            if sha256(package) != digest or package.stat().st_size != int(size):
                 raise ValueError('APT package differs from its authenticated index')
             actual = dict(line.split(': ', 1) for line in run(
                 ['dpkg-deb', '-f', package, 'Package', 'Version', 'Architecture']).splitlines())
             if (actual.get('Package') != name or actual.get('Version') != version
-                    or actual.get('Architecture') not in (architecture, 'all')):
+                    or actual.get('Architecture') != fields['Architecture']):
                 raise ValueError('APT package control identity mismatch')
             if cached is not None and not cached.exists():
                 cached.parent.mkdir(parents=True, exist_ok=True)
                 # Atomic immutable cache publication; later readers rehash it.
-                temporary = cached.with_suffix('.partial-' + str(os.getpid()))
-                with temporary.open('xb') as writer, package.open('rb') as reader:
-                    shutil.copyfileobj(reader, writer)
-                os.replace(temporary, cached)
+                # PIDs repeat across containers sharing a cache, so an interrupted
+                # writer must neither block a retry nor leave its partial copy.
+                temporary = cached.with_suffix('.partial-' + uuid.uuid4().hex)
+                try:
+                    with temporary.open('xb') as writer, package.open('rb') as reader:
+                        shutil.copyfileobj(reader, writer)
+                    os.replace(temporary, cached)
+                finally:
+                    temporary.unlink(missing_ok=True)
             records.append({'package': name, 'version': version, 'architecture': actual['Architecture'],
                             'repository': row['id'], 'url': match[1], 'file': 'packages/' + package.name,
                             'sha256': digest, 'bytes': package.stat().st_size})

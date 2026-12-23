@@ -33,6 +33,15 @@ class ImagePackagePlanTest(unittest.TestCase):
         self.assertEqual(plan['packages'], ['example', 'example:amd64', 'example:i386'])
         self.assertIn('Package: example:i386\nPin: version 2\n', plan['build_apt_preferences'])
 
+    def test_unpinned_repeat_keeps_the_exact_pin_and_original_selectors(self):
+        for packages in (['example', 'example=1'], ['example=1', 'example']):
+            recipe = {'architecture': 'amd64', 'packages': list(packages)}
+            plan = package_plan(recipe)
+            self.assertEqual(plan['packages'], ['example'])
+            self.assertEqual(plan['selectors'], packages)
+            self.assertEqual(plan['build_apt_preferences'].count('Pin: version 1\n'), 1)
+            self.assertEqual(recipe['packages'], packages)
+
     def test_build_rejects_conflicting_pins_before_creating_outputs(self):
         from pathlib import Path
         from types import SimpleNamespace
@@ -71,6 +80,23 @@ class FinalInventoryTest(unittest.TestCase):
                 dict(package='library', architecture='i386', version='1')]
         matched = self.check(['tool=2:1.0', 'library:i386'], rows)
         self.assertEqual([row['architecture'] for row in matched], ['all', 'i386'])
+
+    def test_provider_cannot_excuse_a_conflicting_installed_package(self):
+        provider = dict(package='provider', architecture='amd64', version='5', provides='tool (= 1)')
+        self.assertEqual(self.check(['tool=1'], [provider])[0]['package'], 'provider')
+        for conflict in (dict(package='tool', architecture='amd64', version='2'),
+                         dict(package='tool', architecture='i386', version='1')):
+            for rows in ([provider, conflict], [conflict, provider]):
+                with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, 'tool=1 .found tool:'):
+                    self.check(['tool=1'], rows)
+
+    def test_same_name_architectures_match_their_own_versions(self):
+        rows = [dict(package='library', architecture='i386', version='2'),
+                dict(package='library', architecture='amd64', version='1')]
+        matched = self.check(['library=1', 'library:i386=2'], rows)
+        self.assertEqual([(row['architecture'], row['version']) for row in matched], [('amd64', '1'), ('i386', '2')])
+        with self.assertRaisesRegex(ValueError, 'library=2'):
+            self.check(['library=2'], rows)
 
     def test_only_declared_provides_can_satisfy_virtual_packages(self):
         from unittest.mock import patch

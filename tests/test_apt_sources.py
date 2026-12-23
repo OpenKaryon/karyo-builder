@@ -113,3 +113,176 @@ class AptSourcesTest(unittest.TestCase):
             value=json.loads(path.read_text());value['repositories'].append(dict(row,id='other'))
             path.write_text(json.dumps(value))
             with self.assertRaises(ValueError):Catalog.load(path)
+
+    def test_catalog_accepts_the_package_names_allowed_by_distributions(self):
+        from karyo_builder.distribution_recipe import package_name
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);path,_=self.fixture(root);value=json.loads(path.read_text())
+            def load(name):
+                value['repositories'][0]['packages']=[name];path.write_text(json.dumps(value))
+                return Catalog.load(path)
+            catalog=load(package_name('libexample++1'))
+            install(root/'payload',catalog)
+            self.assertIn('Package: libexample++1\n',
+                          (root/'payload/etc/apt/preferences.d/karyo-vendors.pref').read_text())
+            for name in ('+example','Example','example tool','example=1','example:i386','example/1','example*'):
+                with self.subTest(name=name),self.assertRaisesRegex(ValueError,'distinct identifiers'):load(name)
+            value['repositories'][0]['components']=['main+extra']
+            with self.assertRaisesRegex(ValueError,'distinct identifiers'):load('example-tool')
+
+    def test_captured_cohort_rejects_repeated_missing_or_unbound_packages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root=Path(directory);path,_=self.fixture(root);catalog=Catalog.load(path)
+            output=root/'capture';(output/'packages').mkdir(parents=True)
+            package=output/'packages/example-tool_1_all.deb';package.write_bytes(b'package fixture')
+            record={'package':'example-tool','file':'packages/'+package.name,'sha256':sha256(package),'bytes':package.stat().st_size}
+            manifest=output/'capture.json'
+            for packages,digest,message in (([record,record],catalog.digest,'package changed'),
+                                            ([],catalog.digest,'complete declared cohort'),
+                                            ([dict(record,package='other')],catalog.digest,'complete declared cohort'),
+                                            ([dict(record,file='../'+package.name)],catalog.digest,'package changed'),
+                                            ([record],'0'*64,'reviewed catalog')):
+                manifest.write_text(json.dumps({'schema':1,'status':'captured','catalog_sha256':digest,'packages':packages}))
+                with self.subTest(message=message,packages=packages),self.assertRaisesRegex(ValueError,message):
+                    captured_packages(output,sha256(manifest),catalog)
+            for expected in (None,'0'*64):
+                with self.assertRaisesRegex(ValueError,'reviewed APT capture'):captured_packages(output,expected,catalog)
+            self.assertEqual(package.read_bytes(),b'package fixture')
+
+
+@unittest.skipIf(os.name == 'nt', 'native APT capture')
+class AptCaptureTest(unittest.TestCase):
+    """Synthetic native tool answers; nothing here contacts a repository."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        path, _ = AptSourcesTest.fixture(self, self.root)
+        self.catalog = Catalog.load(path)
+        self.cache = self.root / 'cache'
+        self.data = b'authenticated package fixture'
+        self.digest = hashlib.sha256(self.data).hexdigest()
+        self.entry = self.cache / (self.digest + '.deb')
+        self.control = {'Package': 'example-tool', 'Version': '1:2.0', 'Architecture': 'amd64'}
+        self.record = dict(self.control, Size=str(len(self.data)), SHA256=self.digest)
+        self.index = [self.record]
+        self.url = 'https://packages.example.invalid/tools/pool/example-tool.deb'
+        self.served, self.status, self.downloads = self.data, 0, 0
+
+    def native(self, args, **options):
+        def stanza(row):
+            return ''.join(f'{key}: {value}\n' for key, value in row.items())
+        output, status = '', 0
+        if args[0] == 'gpg':
+            output = 'pub:\nfpr' + ':' * 9 + 'A' * 40 + ':\n'
+        elif args[0] == 'dpkg-deb':
+            output = stanza(self.control)
+        elif 'policy' in args:
+            output = 'example-tool:\n  Candidate: 1:2.0\n'
+        elif '--print-uris' in args:
+            output = f"'{self.url}' example-tool.deb\n"
+        elif 'show' in args:
+            output = '\n'.join(map(stanza, self.index))
+        elif 'download' in args:
+            self.downloads += 1
+            status = self.status
+            (Path(options['cwd']) / 'example-tool_1%3a2.0_amd64.deb').write_bytes(self.served)
+        return subprocess.CompletedProcess(args, status, output)
+
+    def capture(self, name):
+        account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
+        with (patch('subprocess.run', side_effect=self.native), patch('shutil.which', return_value='tool'),
+              patch('os.geteuid', return_value=0), patch('os.chown'), patch('pwd.getpwnam', return_value=account)):
+            return capture(self.root / name, self.catalog, cache=self.cache)
+
+    def reject(self, name, message):
+        with self.assertRaisesRegex(ValueError, message):
+            self.capture(name)
+        self.assertFalse((self.root / name / 'capture.json').exists())
+
+    def test_verified_download_is_cached_once_and_reused_identically(self):
+        first, second = self.capture('first'), self.capture('second')
+        self.assertEqual(self.downloads, 1)
+        self.assertEqual(first['packages'], second['packages'])
+        self.assertEqual((self.root / 'second' / second['packages'][0]['file']).read_bytes(), self.data)
+        self.assertEqual(list(self.cache.iterdir()), [self.entry])
+
+    def test_interrupted_cache_publication_can_be_retried(self):
+        def interrupted(reader, writer):
+            writer.write(reader.read(4))
+            raise OSError('synthetic interruption')
+        with patch('shutil.copyfileobj', side_effect=interrupted), self.assertRaisesRegex(OSError, 'synthetic'):
+            self.capture('interrupted')
+        self.assertEqual(list(self.cache.iterdir()), [])
+        # A killed process with the same PID in another container cannot clean up.
+        stale = self.entry.with_suffix('.partial-' + str(os.getpid()))
+        stale.write_bytes(b'auth')
+        self.capture('retry')
+        self.assertEqual(self.entry.read_bytes(), self.data)
+        self.assertEqual(stale.read_bytes(), b'auth')
+
+    def test_failed_or_stale_download_is_not_cached_and_retry_uses_a_fresh_directory(self):
+        cases = (('failed', self.data[:4], 1, 'command failed'),
+                 ('truncated', self.data[:4], 0, 'authenticated index'),
+                 ('stale', self.data[::-1], 0, 'authenticated index'))
+        for name, self.served, self.status, message in cases:
+            with self.subTest(name=name):
+                self.reject(name, message)
+                self.assertFalse(self.cache.exists())
+        self.served, self.status = self.data, 0
+        with self.assertRaises(FileExistsError):
+            self.capture('failed')
+        self.capture('retry')
+        self.assertEqual(self.entry.read_bytes(), self.data)
+
+    def test_changed_or_linked_cache_entry_is_rejected_without_replacing_it(self):
+        self.cache.mkdir()
+        self.entry.write_bytes(b'changed')
+        self.reject('changed', 'cached package changed')
+        self.assertEqual(self.entry.read_bytes(), b'changed')
+        target = self.root / 'target.deb'
+        target.write_bytes(self.data)
+        self.entry.unlink()
+        self.entry.symlink_to(target)
+        self.reject('linked', 'cached package changed')
+        self.assertTrue(self.entry.is_symlink())
+        self.assertEqual(self.downloads, 0)
+
+    def test_repeated_index_records_must_describe_the_same_package(self):
+        self.cache.mkdir()
+        self.entry.write_bytes(self.data)
+        # A cache hit for the first record must not hide a contradictory second one.
+        for field, value in (('Version', '1:3.0'), ('Architecture', 'all'), ('Size', '1'), ('SHA256', 'b' * 64)):
+            with self.subTest(field=field):
+                self.index = [self.record, dict(self.record, **{field: value})]
+                self.reject('conflict-' + field.lower(), 'one consistent record')
+        self.index = []
+        self.reject('empty', 'one consistent record')
+        self.index = [self.record, dict(self.record, Section='tools')]
+        self.assertEqual(self.capture('repeated')['packages'][0]['sha256'], self.digest)
+
+    def test_incomplete_index_metadata_is_a_validation_error(self):
+        cases = [{key: value for key, value in self.record.items() if key != field} for field in ('Size', 'SHA256')]
+        cases += [dict(self.record, Size='-1'), dict(self.record, SHA256=self.digest.upper())]
+        for number, record in enumerate(cases):
+            with self.subTest(record=record):
+                self.index = [record]
+                self.reject('index-' + str(number), 'valid SHA256 or size')
+        self.assertEqual(self.downloads, 0)
+
+    def test_control_identity_must_match_the_index_before_caching(self):
+        control = self.control
+        for field, value in (('Package', 'other'), ('Version', '1:3.0'), ('Architecture', 'all')):
+            with self.subTest(field=field):
+                self.control = dict(control, **{field: value})
+                self.reject('control-' + field.lower(), 'control identity mismatch')
+                self.assertFalse(self.cache.exists())
+
+    def test_foreign_index_architecture_and_undeclared_origin_stop_before_download(self):
+        self.index = [dict(self.record, Architecture='i386')]
+        self.reject('foreign', 'index identity differs')
+        self.index = [self.record]
+        self.url = 'https://packages.example.invalid/tools-other/example-tool.deb'
+        self.reject('origin', 'declared repository')
+        self.assertEqual(self.downloads, 0)

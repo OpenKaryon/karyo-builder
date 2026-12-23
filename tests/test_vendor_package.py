@@ -124,13 +124,14 @@ class VendorTarTest(unittest.TestCase):
 
 @unittest.skipIf(os.name == 'nt', 'native output permissions')
 class VendorOutputTest(unittest.TestCase):
-    def build(self, root, *, status=0, link=False):
+    def build(self, root, *, status=0, link=False, omit=None):
         """Run the host stage with a stand-in for the container's /output writes."""
         value = spec()
         for item, name in ((value['inputs'][0], 'test.deb'), (value['licenses'][0], 'LICENSE')):
             (root/name).write_bytes(b'fixture'); item['sha256'] = hashlib.sha256(b'fixture').hexdigest()
         (root/'recipe.json').write_text(json.dumps(value))
         output = root/'result'; seen = {}
+        previous = set(output.iterdir()) if output.exists() else set()
 
         def native(invocation, **options):
             target = next(item for item in invocation if item.endswith(',target=/output'))
@@ -145,6 +146,7 @@ class VendorOutputTest(unittest.TestCase):
             (exchange/'environment.txt').write_text('fixture=1\n')
             if link: (exchange/'result.json').symlink_to(root/'recipe.json')
             else: (exchange/'result.json').write_text(json.dumps({'distribution': {}}))
+            if omit: (exchange/omit).unlink()
             return subprocess.CompletedProcess(invocation, status)
 
         image = json.dumps([{'Id': 'sha256:'+'a'*64, 'Os': 'linux', 'Architecture': 'amd64'}])
@@ -155,8 +157,8 @@ class VendorOutputTest(unittest.TestCase):
               patch('karyo_builder.vendor_package.validate_receipt', return_value=artifact),
               patch('subprocess.run', side_effect=native), contextlib.redirect_stdout(io.StringIO())):
             try: build_vendor_package(args)
-            except (RuntimeError, ValueError) as caught: error = caught
-        retained, = output.iterdir()
+            except (OSError, RuntimeError, ValueError) as caught: error = caught
+        retained, = set(output.iterdir()) - previous
         return seen, retained, error
 
     def test_container_writes_only_to_a_private_exchange_without_capabilities(self):
@@ -188,6 +190,30 @@ class VendorOutputTest(unittest.TestCase):
             self.assertIsInstance(error, ValueError); self.assertIn('regular files', str(error))
             self.assertEqual([path.name for path in retained.iterdir()], ['build.log'])
 
+    def test_incomplete_output_is_not_published_and_retry_keeps_the_failed_job(self):
+        for omit in ('result.json', 'environment.txt'):
+            with self.subTest(omit=omit), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp).resolve()
+                _, failed, error = self.build(root, omit=omit)
+                self.assertIsInstance(error, FileNotFoundError)
+                self.assertTrue(failed.name.startswith('.failed-vendor-'))
+                self.assertFalse((failed/'manifest.json').exists())
+                _, retained, error = self.build(root)
+                self.assertIsNone(error); self.assertTrue((retained/'manifest.json').is_file())
+                self.assertEqual(set((root/'result').iterdir()), {failed, retained})
+
+    def test_stale_input_stops_before_the_container_and_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp).resolve(); value = spec()
+            (root/'test.deb').write_bytes(b'stale'); (root/'LICENSE').write_bytes(b'license')
+            (root/'recipe.json').write_text(json.dumps(value))
+            args = SimpleNamespace(recipe=root/'recipe.json', output=root/'result', image='fixture', jobs=1)
+            with (patch('karyo_builder.vendor_package.command') as inspect, patch('subprocess.run') as run,
+                  self.assertRaisesRegex(ValueError, 'SHA256 mismatch')): build_vendor_package(args)
+            inspect.assert_not_called(); run.assert_not_called()
+            self.assertFalse((root/'result').exists())
+            self.assertEqual((root/'test.deb').read_bytes(), b'stale')
+
 
 class VendorReceiptTest(unittest.TestCase):
     def test_native_receipt_cannot_add_files_hooks_change_inputs_or_lose_license(self):
@@ -208,5 +234,13 @@ class VendorReceiptTest(unittest.TestCase):
             item = copy.deepcopy(value); item['payload'][1]['sha256'] = 'd'*64; changed.append(item)
             item = copy.deepcopy(value); item['artifact']['file'] = '../escaped.deb'; changed.append(item)
             item = copy.deepcopy(value); item['artifact']['sha256'] = 'd'*64; changed.append(item)
+            item = copy.deepcopy(value); item['artifact']['bytes'] = 8; changed.append(item)
+            item = copy.deepcopy(value); item['inputs'][0]['architecture'] = 'all'; changed.append(item)
+            item = copy.deepcopy(value); item['inputs'][0]['sha256'] = 'd'*64; changed.append(item)
+            item = copy.deepcopy(value); item['inputs'] *= 2; changed.append(item)
+            item = copy.deepcopy(value); item['payload'].append(dict(binary)); changed.append(item)
+            item = copy.deepcopy(value); item['inputs'][0]['selected'] = [dict(binary, sha256='d'*64)]; changed.append(item)
             for item in changed:
                 with self.subTest(item=item), self.assertRaises(ValueError): validate_receipt(item, recipe, root)
+            artifact.write_bytes(b'pack')
+            with self.assertRaisesRegex(ValueError, 'artifact differs'): validate_receipt(value, recipe, root)
