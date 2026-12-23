@@ -200,6 +200,34 @@ class CommandArgumentsTest(unittest.TestCase):
                         artifact.name, "dependencies.json", "maintainer-scripts.json", "manifest.json", "SHA256SUMS"))
                 self.assertEqual({path.relative_to(published).as_posix() for path in published.rglob("*")}, expected)
 
+    def test_interrupted_publication_clears_package_and_set_manifests(self):
+        rename = Path.rename
+        name = json.loads(self.recipe.read_text())["package"]["name"]
+
+        def interrupt(path, target):
+            if target.name.startswith((name + "-", "karyo-package-set-")):
+                self.assertTrue((path / "manifest.json").is_file())
+                raise RuntimeError("interrupted publication")
+            return rename(path, target)
+
+        for stage in ("package", "package-set"):
+            def native(invocation, **options):
+                output = mounts(invocation)["/output"]
+                folder = output if stage == "package" else output / name
+                for leaf in ("environment.json", "distribution.json", "validation.json"):
+                    (output / leaf).write_text("{}")
+                for leaf in (name + "_0.1.0-1_amd64.deb", "dependencies.json", "maintainer-scripts.json"):
+                    (folder / leaf).write_text("{}")
+                return subprocess.CompletedProcess(invocation, 0)
+
+            with self.subTest(stage=stage), patch.object(Path, "rename", interrupt):
+                result, stderr, retained = self.build(stage, [self.recipe], native)
+                self.assertEqual(result, 1)
+                self.assertIn("interrupted publication", stderr)
+                self.assertEqual(len(list(retained.rglob("*.deb"))), 1)
+                self.assertFalse(list(retained.rglob("manifest.json")))
+                self.assertFalse(list(retained.rglob("SHA256SUMS")))
+
     def test_failed_container_keeps_partial_results_and_its_status(self):
         def native(invocation, **options):
             (mounts(invocation)["/output"] / "distribution.json").write_text("{}")

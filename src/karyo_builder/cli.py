@@ -76,6 +76,13 @@ def collect_output(exchange, staged):
         target.chmod(0o755 if path.is_dir() else 0o644)
 
 
+def discard_success(directory):
+    """Keep the artifacts and log, without claiming that publication succeeded."""
+    for name in ("manifest.json", "SHA256SUMS"):
+        if (directory / name).is_file():
+            (directory / name).unlink()
+
+
 def run_container(invocation, exchange, staged):
     """Run one container, collect its results into staging and return its status."""
     status = None
@@ -253,6 +260,10 @@ def package(args):
         failed = output / f".failed-{job}"
         if staged.parent != output or failed.parent != output:
             raise ValueError("Failed build paths must remain in the output directory")
+        discard_success(staged)
+        if batch:
+            for item in inputs:
+                discard_success(staged / item.recipe["package"]["name"])
         staged.rename(failed)
         print(f"Failed build retained at {failed}", file=sys.stderr)
         raise

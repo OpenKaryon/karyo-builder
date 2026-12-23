@@ -8,7 +8,7 @@ import tempfile
 import uuid
 
 from . import __version__
-from .cli import command, mount, open_exchange, run_container, sha256, share_inputs
+from .cli import command, discard_success, mount, open_exchange, run_container, sha256, share_inputs
 from .repository_recipe import capture_recipe
 
 
@@ -41,6 +41,7 @@ def build_repository(args):
             recipe, recipe_hash = capture_recipe(args.recipe, inputs)
             runner = Path(__file__).with_name("repository_container.py")
             shutil.copyfile(runner, inputs / "repository_container.py")
+            runner_hash = sha256(inputs / "repository_container.py")
             share_inputs(inputs)
             exchange = open_exchange(staged)
             invocation = ["docker", "run", "--rm", "--network=none", "--cpus=1", "--memory=768m",
@@ -60,7 +61,7 @@ def build_repository(args):
                         "inputs": recipe["inputs"],
                         "binary_inputs": json.loads((staged / "binary-inputs.json").read_text()),
                         "environment": {"image_id": image_id, **json.loads((staged / "environment.json").read_text())},
-                        "runner_sha256": sha256(runner), "build_log_sha256": sha256(staged / "build.log"),
+                        "runner_sha256": runner_hash, "build_log_sha256": sha256(staged / "build.log"),
                         "validation": {"native_repository_check": "passed", "source_pgp_authentication": "not-evaluated",
                                        "apt_install": "not-run", "signing": "separate-stage"}, "files": artifacts}
             (staged / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
@@ -71,6 +72,7 @@ def build_repository(args):
         staged.rename(final)
     except BaseException:
         failed = output / (".failed-repository-" + job)
+        discard_success(staged)
         staged.rename(failed)
         print(f"Failed repository inputs/logs retained at {failed}")
         raise

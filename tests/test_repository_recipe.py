@@ -191,6 +191,22 @@ class RepositoryStageTest(unittest.TestCase):
                 if not killed:
                     self.assertFalse((failed / ".exchange").exists())
 
+    def test_interrupted_publication_does_not_retain_a_success_manifest(self):
+        rename = Path.rename
+
+        def interrupt(path, target):
+            if target.name.startswith("karyo-repository-"):
+                self.assertTrue((path / "manifest.json").is_file())
+                raise RuntimeError("interrupted publication")
+            return rename(path, target)
+
+        with patch.object(Path, "rename", interrupt):
+            failed, error = self.build()
+        self.assertIn("interrupted publication", str(error))
+        self.assertTrue((failed / "build.log").is_file())
+        self.assertFalse((failed / "manifest.json").exists())
+        self.assertFalse((failed / "SHA256SUMS").exists())
+
 
 if __name__ == "__main__":
     unittest.main()
