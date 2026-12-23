@@ -47,6 +47,9 @@ class PackageInput:
 
 def resolve_inputs(paths, source_override=None, revision_override=None):
     """Capture recipes and resolve each source reference once before building."""
+    for option, value in (("--source", source_override), ("--revision", revision_override)):
+        if value == "":
+            raise ValueError(f"{option} must not be empty")
     inputs = []
     revisions = {}
     names = set()
@@ -134,7 +137,8 @@ def package(args):
             if args.build_only:
                 invocation.append("--build-only")
             elif args.test_regex is not None:
-                invocation.extend(["--test-regex", args.test_regex])
+                # Keep a leading dash in the expression from looking like an option.
+                invocation.append(f"--test-regex={args.test_regex}")
             with (staged / "build.log").open("wb") as log:
                 result = subprocess.run(invocation, stdout=log, stderr=subprocess.STDOUT)
             if result.returncode:
@@ -338,7 +342,7 @@ def main():
         if args.stage in ("validate", "plan"):
             from .distribution_recipe import load_distribution, summary
             value, _ = load_distribution(args.configuration)
-            if args.stage == "plan" and args.output:
+            if args.stage == "plan" and args.output is not None:
                 for item in value['files']:
                     item['value'] = {'redacted': True}
                 for row in value['repositories']:

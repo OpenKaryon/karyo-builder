@@ -1,9 +1,14 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from contextlib import redirect_stderr, redirect_stdout
 import copy
+import io
 import json
 from pathlib import Path
+import subprocess
+import tarfile
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from karyo_builder.recipe import load_recipe
 from karyo_builder.cli import main
@@ -79,8 +84,79 @@ class PackageRecipeTest(unittest.TestCase):
             self.assertEqual(list(Path(temporary).iterdir()), [])
 
 
+class CommandArgumentsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.output = self.root / "out"
+        (self.root / "source").mkdir()
+        recipe = json.loads((Path(__file__).resolve().parent / "fixtures/runtime.json").read_text())
+        recipe["source"] = {"path": "source", "revision": "v0.1.0"}
+        self.recipe = self.root / "package.json"
+        self.recipe.write_text(json.dumps(recipe), encoding="utf-8")
+
+    def invoke(self, *args):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with redirect_stdout(stdout), redirect_stderr(stderr):
+            result = main_with_args([str(arg) for arg in args])
+        return result, stdout.getvalue(), stderr.getvalue()
+
+    def fake_command(self, args):
+        if args[0] == "docker":
+            return json.dumps([{"Os": "linux", "Architecture": "amd64", "Id": "sha256:" + "0" * 64}])
+        operation = args[3]
+        if operation == "archive":
+            archive = next(arg.removeprefix("--output=") for arg in args if arg.startswith("--output="))
+            tarfile.open(archive, "w").close()
+        return {"rev-parse": "a" * 40, "show": "0"}.get(operation, "")
+
+    def test_empty_source_overrides_fail_instead_of_using_the_recipe(self):
+        for stage in ("package", "package-set"):
+            for option in ("--source", "--revision"):
+                with self.subTest(stage=stage, option=option), \
+                        patch("karyo_builder.cli.command", side_effect=self.fake_command) as command:
+                    result, _, stderr = self.invoke(
+                        stage, self.recipe, option, "", "--output", self.output)
+                    self.assertEqual(result, 1)
+                    self.assertEqual(stderr, f"karyo-builder: {option} must not be empty\n")
+                    command.assert_not_called()
+                    self.assertFalse(self.output.exists())
+
+    def test_test_regex_reaches_the_runner_as_one_argument(self):
+        for stage in ("package", "package-set"):
+            for expression in ("^unit$", "-smoke$"):
+                with self.subTest(stage=stage, expression=expression), \
+                        patch("karyo_builder.cli.command", side_effect=self.fake_command), \
+                        patch("karyo_builder.cli.subprocess.run",
+                              return_value=subprocess.CompletedProcess([], 7)) as run:
+                    result, _, stderr = self.invoke(
+                        stage, self.recipe, f"--test-regex={expression}", "--output", self.output)
+                    self.assertEqual(result, 1)
+                    self.assertIn("Package build exited with status 7", stderr)
+                    invocation = run.call_args.args[0]
+                    runner_args = invocation[invocation.index("/input/container.py") + 1:]
+                    self.assertEqual(runner_args, ["--jobs", "2", f"--test-regex={expression}"])
+
+    def test_plan_rejects_an_empty_output_but_keeps_it_optional(self):
+        configuration = self.root / "distro.yaml"
+        configuration.write_text(json.dumps({
+            "schema": 1,
+            "system": {"name": "Example", "version": "1.0",
+                       "base": {"repository": "/srv/example", "ref": "HEAD", "recipe": "image.json"}},
+            "users": [{"id": "person", "account": {"installer": True},
+                       "workspaces": [{"id": "main", "title": "Main"}]}],
+        }), encoding="utf-8")
+        result, stdout, _ = self.invoke("plan", configuration)
+        self.assertEqual(result, 0)
+        self.assertEqual(json.loads(stdout)["status"], "valid")
+        result, stdout, stderr = self.invoke("plan", configuration, "--output", "")
+        self.assertEqual(result, 1)
+        self.assertEqual(stdout, "")
+        self.assertIn("input or output is unavailable", stderr)
+
+
 def main_with_args(args):
-    from unittest.mock import patch
     with patch("sys.argv", ["karyo-builder", *args]):
         return main()
 
