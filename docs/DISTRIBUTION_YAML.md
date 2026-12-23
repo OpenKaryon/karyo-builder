@@ -5,6 +5,20 @@ The operator-facing inputs are `distro.yaml`, an optional explicit `secrets.yaml
 and an optional `packages/` directory. Generated locks, source captures, internal
 recipes and overlays belong to a separate retained build workspace.
 
+## Values and account names
+
+Unquoted numbers use JSON syntax, including exponents such as `1e-07`.
+Times such as `22:30`, dates, codes with leading zeros such as `0755`,
+hexadecimal literals and numbers with underscores stay strings. Quote
+numeric labels and identifiers to preserve their spelling. Only lowercase
+`true` and `false` become booleans. Nonfinite numeric values are rejected.
+Supply binary repository keys as a single line of standard base64 without
+whitespace or a trailing newline.
+
+Explicit and generated login names must be distinct from the target
+release's base system accounts. Validation cannot predict accounts created
+by additional packages or names chosen later in the installer.
+
 ## Available stages
 
 `karyo-builder validate distro.yaml` performs bounded, data-only YAML parsing and

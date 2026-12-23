@@ -13,6 +13,11 @@ from .configuration_yaml import load_yaml, read_yaml
 
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9+.-]+(?::(?:amd64|i386))?(?:=[A-Za-z0-9.+:~_-]+)?')
 ID = re.compile(r'[a-z][a-z0-9_-]{0,30}')
+# Static base-passwd accounts of each supported target, never the build host's.
+# Accounts created by selected packages are only known during installation.
+BASE_ACCOUNTS = {'trixie': frozenset((
+    'root', 'daemon', 'bin', 'sys', 'sync', 'games', 'man', 'lp', 'mail', 'news', 'uucp',
+    'proxy', 'www-data', 'backup', 'list', 'irc', '_apt', 'nobody'))}
 
 
 def mapping(value, required, optional=()):
@@ -52,10 +57,12 @@ def vpn_chain(value):
         raise ValueError('Invalid VPN loss policy')
 
 
-def account_name(value):
+def account_name(value, field, distribution):
     identifier(value)
-    if value in ('root','user','nobody'):
-        raise ValueError('Select an ordinary account name')
+    if value == 'user':
+        raise ValueError(f'{field} requires an ordinary account name')
+    if value in BASE_ACCOUNTS[distribution]:
+        raise ValueError(f'{field} collides with a system account of the {distribution} target')
     return value
 
 
@@ -242,7 +249,7 @@ def validate_distribution(data):
     if not isinstance(users,list) or not 1<=len(users)<=16:
         raise ValueError('Distribution requires a bounded user list')
     user_ids=set();accounts=set();scopes={};installer_count=0
-    for user in users:
+    for position, user in enumerate(users):
         mapping(user,('id','account','workspaces'),('label',))
         identifier(user['id']);user['label']=label(user.get('label',user['id']),caption=True)
         if user['id'] in user_ids: raise ValueError('Duplicate distribution user identifier')
@@ -254,7 +261,8 @@ def validate_distribution(data):
         else:
             if set(account)-{'name','administrator'} or 'name' not in account:
                 raise ValueError('Additional user requires an explicit new account name')
-            account_name(account['name']);account.setdefault('administrator',False)
+            account_name(account['name'],f'users[{position}].account.name',system['distribution'])
+            account.setdefault('administrator',False)
             if type(account['administrator']) is not bool:raise ValueError('Invalid independent user role')
             if account['name'] in accounts:raise ValueError('Duplicate account destination')
             accounts.add(account['name'])
@@ -284,7 +292,7 @@ def validate_distribution(data):
                     raise ValueError('Main workspace uses its login account and login-manager lifecycle')
             else:
                 name=workspace.setdefault('account',(user['id']+'-'+workspace['id'])[:31])
-                account_name(name)
+                account_name(name,f'users[{position}].workspaces[{index}].account',system['distribution'])
                 if name in accounts:raise ValueError('Duplicate account destination')
                 accounts.add(name)
             work_count+=workspace['workstation']

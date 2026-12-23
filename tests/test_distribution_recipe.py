@@ -100,6 +100,54 @@ class DistributionRecipeTest(unittest.TestCase):
         value['users'][1]['account']['name']='owner-research'
         with self.assertRaises(ValueError):parse_distribution(json.dumps(value).encode())
 
+    def test_target_system_accounts_are_rejected_with_their_field(self):
+        for name in ('root', 'games', 'www-data', 'backup', 'nobody'):
+            value = configuration()
+            value['users'].append(dict(id='second', account=dict(name=name),
+                                       workspaces=[dict(id='primary', title='Primary')]))
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, r'users\[1\]\.account\.name .*trixie'):
+                parse_distribution(json.dumps(value).encode())
+        explicit = configuration()
+        explicit['users'][0]['workspaces'][1]['account'] = 'games'
+        derived = configuration()
+        derived['users'][0]['id'] = 'www'
+        derived['users'][0]['workspaces'][1]['id'] = 'data'
+        for value in (explicit, derived):
+            with self.assertRaisesRegex(ValueError, r'users\[0\]\.workspaces\[1\]\.account .*trixie'):
+                parse_distribution(json.dumps(value).encode())
+
+    def test_identifiers_and_unknown_accounts_are_not_treated_as_collisions(self):
+        value = configuration()
+        value['users'][0]['id'] = 'games'
+        # Whether a package creates this account is unknown before installation.
+        value['users'].append(dict(id='mail', account=dict(name='postgres'),
+                                   workspaces=[dict(id='primary', title='Primary')]))
+        parsed = parse_distribution(json.dumps(value).encode())
+        self.assertEqual(parsed['users'][0]['workspaces'][1]['account'], 'games-research')
+        self.assertEqual(parsed['users'][1]['account']['name'], 'postgres')
+
+    def test_embedded_json_keeps_scalar_types(self):
+        from karyo_builder.distribution_prepare import file_data
+
+        data = dict(rate=1e-07, large=1e+16, count=3, ratio=0.5, time='22:30', mode='0755', enabled=True, empty=None)
+        value = configuration()
+        value['files'] = [dict(user='owner', workspace='primary', target='settings.json', value=dict(json=data))]
+        entry = parse_distribution(json.dumps(value).encode())['files'][0]
+        actual = json.loads(file_data(entry, {}))
+        self.assertEqual({key: repr(item) for key, item in actual.items()},
+                         {key: repr(item) for key, item in data.items()})
+
+    def test_binary_repository_key_requires_strict_base64(self):
+        value = configuration()
+        key = dict(base64='mQEC', fingerprint='A' * 40)
+        value['repositories'] = [dict(id='tools', uri='https://example.invalid/tools', suite='stable',
+                                      components=['main'], packages=['example-tool'], key=key)]
+        parse_distribution(json.dumps(value).encode())
+        for data in ('mQEC\n', 'mQ EC', 'mQE', 'mQ-_'):
+            key['base64'] = data
+            with self.subTest(data=data), self.assertRaisesRegex(ValueError, 'valid base64'):
+                parse_distribution(json.dumps(value).encode())
+
     def test_conflicting_file_trees_are_rejected_per_workspace(self):
         def file(path, workspace='primary'):
             return dict(user='owner',workspace=workspace,target=path,value={'text':'Example'})

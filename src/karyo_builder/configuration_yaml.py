@@ -33,10 +33,16 @@ class DataLoader(yaml.SafeLoader):
 
 
 # Keep dates, labels such as "on", and version-looking strings predictable.
+# Numbers follow the JSON grammar, so times (22:30) and codes (0755) stay text.
+_REPLACED_TAGS = {'tag:yaml.org,2002:' + name for name in ('bool', 'timestamp', 'int', 'float')}
 for initial, resolvers in DataLoader.yaml_implicit_resolvers.items():
-    DataLoader.yaml_implicit_resolvers[initial] = [
-        item for item in resolvers if item[0] not in ('tag:yaml.org,2002:bool', 'tag:yaml.org,2002:timestamp')]
+    DataLoader.yaml_implicit_resolvers[initial] = [item for item in resolvers if item[0] not in _REPLACED_TAGS]
 DataLoader.add_implicit_resolver('tag:yaml.org,2002:bool', re.compile(r'^(?:true|false)$'), list('tf'))
+DataLoader.add_implicit_resolver('tag:yaml.org,2002:int', re.compile(r'^-?(?:0|[1-9][0-9]*)$'), list('-0123456789'))
+# YAML nonfinite literals still resolve to floats so load_yaml can reject them.
+DataLoader.add_implicit_resolver('tag:yaml.org,2002:float', re.compile(
+    r'^(?:-?(?:0|[1-9][0-9]*)(?:\.[0-9]+(?:[eE][-+]?[0-9]+)?|[eE][-+]?[0-9]+)'
+    r'|[-+]?\.(?:inf|Inf|INF)|\.(?:nan|NaN|NAN))$'), list('-+.0123456789'))
 
 
 def load_yaml(raw):
