@@ -41,7 +41,9 @@ def parse_image_recipe(raw):
         name = package.partition('=')[0]
         if ':' in name and name.rsplit(':', 1)[1] not in ['amd64', *foreign]:
             raise ValueError('An image package architecture must be explicitly enabled')
-    if 'main' not in value['archive_areas'] or not any(item.partition('=')[0]=='linux-image-amd64' for item in value['packages']):
+    # The native qualifier names the same package as the unqualified selector.
+    kernel = ('linux-image-amd64', 'linux-image-amd64:amd64')
+    if 'main' not in value['archive_areas'] or not any(item.partition('=')[0] in kernel for item in value['packages']):
         raise ValueError('A Debian image requires main and the stock amd64 kernel metapackage')
     text(value['boot_arguments'], 'boot arguments')
     for field in ('mirror', 'security_mirror'):

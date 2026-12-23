@@ -49,6 +49,16 @@ class ImageContractTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'stock amd64 kernel'):
             self.parse()
 
+    def test_native_qualifier_still_selects_the_stock_kernel(self):
+        for selector in ('linux-image-amd64:amd64', 'linux-image-amd64:amd64=6.12.1-1'):
+            with self.subTest(selector=selector):
+                self.recipe['packages'] = [selector]
+                self.assertEqual(self.parse()['packages'], [selector])
+        self.recipe['foreign_architectures'] = ['i386']
+        self.recipe['packages'] = ['linux-image-amd64:i386']
+        with self.assertRaisesRegex(ValueError, 'stock amd64 kernel'):
+            self.parse()
+
     def test_configuration_stays_in_the_captured_git_tree(self):
         self.recipe['configuration_directory'] = '../untracked'
         with self.assertRaisesRegex(ValueError, 'relative Git directory'):
