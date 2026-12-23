@@ -250,10 +250,12 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
     available = {package_key(item): item['version'] for item in binaries}
     missing = []
     for selector in value['packages']['require_local']:
-        name, _, version = selector.partition('=')
-        name = name.removesuffix(':amd64')
+        declared = selector.partition('=')[0]
+        name = declared.removesuffix(':amd64')
+        # The exact pin may come from the base or another selection.
+        version = selected[name]
         if name not in available or version and available[name] != version:
-            missing.append(selector)
+            missing.append(declared + ('=' + version if version else ''))
     if missing:
         write(root / 'missing-inputs.json', encoded({'schema': 1, 'required_local': missing}))
         raise ValueError('Required local package inputs are missing; inspect the retained missing-inputs.json')

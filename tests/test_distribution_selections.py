@@ -70,6 +70,38 @@ class AmbiguousPackagesTest(unittest.TestCase):
         self.assertEqual(conflict['package'], 'example-tool')
         self.assertEqual([row['version'] for row in conflict['inputs']], ['1.0', '2.0'])
 
+    def test_required_local_input_honors_a_pin_from_any_selection(self):
+        class RepositoryStage(Exception):
+            pass
+
+        def attempt(root, name, base, local_version):
+            local = [{'package': 'example-tool', 'version': local_version, 'architecture': 'amd64',
+                      'file': 'local-packages/example-tool.deb'}]
+            with (mock.patch('os.geteuid', return_value=0),
+                  mock.patch.object(distribution_inputs, 'freeze_base', return_value=({'packages': base}, {})),
+                  mock.patch.object(distribution_inputs, 'capture_local', return_value=local),
+                  mock.patch.object(distribution_inputs, 'catalog_for', side_effect=RepositoryStage)):
+                fetch_distribution(root / 'distribution.yaml', root / name)
+
+        pin = 'example-tool=2.0'
+        for source, base, install, applications in (
+                ('base', [pin], [], []), ('install', [], [pin], []), ('application', [], [], [pin])):
+            for required in ('example-tool', 'example-tool:amd64'):
+                with self.subTest(source=source, required=required), tempfile.TemporaryDirectory() as temporary:
+                    root = Path(temporary)
+                    value = configuration()
+                    value['packages'] = {'install': install, 'require_local': [required]}
+                    value['users'][0]['workspaces'][0]['applications'] = applications
+                    (root / 'distribution.yaml').write_bytes(encoded(value))
+                    with self.assertRaisesRegex(ValueError, 'missing-inputs.json'):
+                        attempt(root, 'rejected', base, '1.0')
+                    report = json.loads((root / 'rejected/missing-inputs.json').read_bytes())
+                    self.assertEqual(report['required_local'], [required + '=2.0'])
+                    # A corrected retry in a fresh directory reaches the repository stage.
+                    with self.assertRaises(RepositoryStage):
+                        attempt(root, 'corrected', base, '2.0')
+                    self.assertFalse((root / 'corrected/missing-inputs.json').exists())
+
     def freeze(self, identities, selected):
         """Freeze synthetic files; the mapping replaces dpkg-deb inspection."""
         value = validate_distribution(configuration())
