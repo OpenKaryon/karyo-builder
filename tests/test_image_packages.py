@@ -22,6 +22,35 @@ class ImagePackagePlanTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'Conflicting exact image versions'):
             package_plan({'packages': ['example=1.0', 'example=2.0']})
 
+    def test_native_qualifier_does_not_hide_contradictory_versions(self):
+        for packages in (['example=1', 'example:amd64=2'], ['example:amd64=2', 'example=1']):
+            with self.assertRaisesRegex(ValueError, 'Conflicting exact image versions for example:amd64'):
+                package_plan({'architecture': 'amd64', 'packages': packages})
+
+    def test_equal_native_and_distinct_foreign_versions_remain_allowed(self):
+        packages = ['example=1', 'example:amd64=1', 'example:i386=2']
+        plan = package_plan({'architecture': 'amd64', 'packages': packages})
+        self.assertEqual(plan['packages'], ['example', 'example:amd64', 'example:i386'])
+        self.assertIn('Package: example:i386\nPin: version 2\n', plan['build_apt_preferences'])
+
+    def test_build_rejects_conflicting_pins_before_creating_outputs(self):
+        from pathlib import Path
+        from types import SimpleNamespace
+        import tempfile
+        from unittest.mock import patch
+        from karyo_builder.image import build_image
+        recipe = {'architecture': 'amd64', 'packages': ['example=1', 'example:amd64=2']}
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / 'recipe.json').write_text('{}')
+            args = SimpleNamespace(recipe=root / 'recipe.json', output=root / 'output',
+                                   work_root=root / 'work', configuration=root)
+            with patch('karyo_builder.image.native_environment', return_value={}), \
+                    patch('karyo_builder.image.parse_image_recipe', return_value=recipe), \
+                    self.assertRaisesRegex(ValueError, 'Conflicting exact image versions'):
+                build_image(args)
+            self.assertEqual([path.name for path in root.iterdir()], ['recipe.json'])
+
 
 class FinalInventoryTest(unittest.TestCase):
     def check(self, selectors, installed):

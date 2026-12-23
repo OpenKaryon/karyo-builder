@@ -149,6 +149,7 @@ def build_image(args):
         raise ValueError('Select one explicitly classified image overlay')
     raw = Path(args.recipe).read_bytes()
     recipe = parse_image_recipe(raw)
+    plan = package_plan(recipe)
     output, work_root = Path(args.output).resolve(), Path(args.work_root).resolve()
     if output == work_root or output.is_relative_to(work_root) or work_root.is_relative_to(output):
         raise ValueError('Image output and mounted build workspace must be separate')
@@ -181,7 +182,6 @@ def build_image(args):
             merge_private_overlay(captured / 'configuration-overlay', config)
         (captured / 'image-recipe.json').write_bytes(raw)
         (captured / 'repository-manifest.json').write_bytes(repository_raw)
-        plan = package_plan(recipe)
         plan_path = result / 'package_plan.json'
         plan_path.write_text(json.dumps(plan, indent=2) + '\n')
         build = work / 'live'

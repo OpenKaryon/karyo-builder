@@ -20,15 +20,22 @@ def binary_identity(path):
     return tuple(values)
 
 
+def is_installed(row):
+    """A hold only changes APT selection; the package is still shipped."""
+    return row.get('Status') in ('install ok installed', 'hold ok installed')
+
+
 def verify_media_access(filesystem, repository):
     """Reject a final filesystem whose signed media tree is inaccessible to APT."""
     archive = Path('opt/karyo/archive')
     source = Path('etc/apt/sources.list.d/karyo-media.sources')
     key = Path('usr/share/keyrings/karyo-archive.gpg')
-    files = {source, key}
-    files.update(archive / path.relative_to(repository) for path in repository.rglob('*') if path.is_file())
-    required = {path: '-rw-r--r--' for path in files}
-    for path in files:
+    required = {source: '-rw-r--r--', key: '-rw-r--r--'}
+    for path in repository.rglob('*'):
+        # Capture copies empty directories too, although its inventory lists files only.
+        if path.is_file() or path.is_dir():
+            required[archive / path.relative_to(repository)] = 'drwxr-xr-x' if path.is_dir() else '-rw-r--r--'
+    for path in list(required):
         for parent in path.parents:
             required[parent] = 'drwxr-xr-x'
     # Listing the image itself includes parent permissions, even for the root.
@@ -54,7 +61,7 @@ def installed_identities(squashfs, provides=None):
     names = set()
     for paragraph in raw.split('\n\n'):
         row = Parser().parsestr(paragraph)
-        if row.get('Status') != 'install ok installed':continue
+        if not is_installed(row):continue
         identity = tuple(row.get(key, '') for key in ('Package', 'Version', 'Architecture'))
         if not all(identity) or (identity[0], identity[2]) in names:
             raise ValueError('The shipped package database has an ambiguous installed identity')

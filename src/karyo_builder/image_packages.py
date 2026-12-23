@@ -6,13 +6,18 @@ import re
 def package_plan(recipe):
     packages = []
     pins = {}
+    versions = {}
+    native = recipe.get('architecture', 'amd64')
     for selector in recipe['packages']:
         name, separator, version = selector.partition('=')
         if name not in packages:
             packages.append(name)
         if separator:
-            if name in pins and pins[name] != version:
-                raise ValueError('Conflicting exact image versions for ' + name)
+            # An unqualified selector targets the native architecture, as in reconcile.
+            package, _, architecture = name.partition(':')
+            target = package + ':' + (architecture or native)
+            if versions.setdefault(target, version) != version:
+                raise ValueError('Conflicting exact image versions for ' + target)
             pins[name] = version
     preferences = []
     for name, version in pins.items():

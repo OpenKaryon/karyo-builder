@@ -5,6 +5,8 @@ import hashlib
 from pathlib import Path
 import subprocess
 
+from .image_inputs import is_installed
+
 
 def sha256(path):
     with path.open('rb') as stream:return hashlib.file_digest(stream, 'sha256').hexdigest()
@@ -27,7 +29,7 @@ def package_sizes(status):
     missing = []
     for paragraph in status.split('\n\n'):
         row = Parser().parsestr(paragraph)
-        if row.get('Status') != 'install ok installed':continue
+        if not is_installed(row):continue
         identity = {key.lower():row.get(key, '') for key in ('Package', 'Version', 'Architecture')}
         if not all(identity.values()):raise ValueError('Incomplete installed package identity')
         size = row.get('Installed-Size')
