@@ -4,12 +4,11 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import uuid
 
 from . import __version__
-from .cli import command, mount, sha256
+from .cli import command, mount, open_exchange, run_container, sha256, share_inputs
 from .source_recipe import capture_recipe
 
 
@@ -87,6 +86,8 @@ def build_source_package(args):
         try:
             shutil.copyfile(inputs / "original-recipe.json", staged / "original-recipe.json")
             (staged / "resolved-input.json").write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+            share_inputs(inputs)
+            exchange = open_exchange(staged)
             invocation = [
                 "docker", "run", "--rm", "--network=none",
                 "--platform=linux/" + ("386" if architecture == "i386" else "amd64"),
@@ -94,14 +95,13 @@ def build_source_package(args):
                 "--memory=4g", "--pids-limit=512", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
                 "--mount", mount(inputs, "/input"),
-                "--mount", mount(staged, "/output", readonly=False),
+                "--mount", mount(exchange, "/output", readonly=False),
                 "--env", "HOME=/tmp/home", "--env", "LANG=C.UTF-8", "--env", "TERM=dumb",
                 "--entrypoint", "python3", image_id, "/input/source_container.py", str(args.jobs),
             ]
-            with (staged / "build.log").open("wb") as log:
-                result = subprocess.run(invocation, stdout=log, stderr=subprocess.STDOUT)
-            if result.returncode:
-                raise RuntimeError(f"Native source package build exited with status {result.returncode}")
+            status = run_container(invocation, exchange, staged)
+            if status:
+                raise RuntimeError(f"Native source package build exited with status {status}")
             receipt = json.loads((staged / "result.json").read_text(encoding="utf-8"))
             artifacts, distribution = validate_receipt(receipt, spec, staged)
             manifest = {

@@ -3,7 +3,9 @@ from contextlib import redirect_stderr, redirect_stdout
 import copy
 import io
 import json
+import os
 from pathlib import Path
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -108,8 +110,23 @@ class CommandArgumentsTest(unittest.TestCase):
         operation = args[3]
         if operation == "archive":
             archive = next(arg.removeprefix("--output=") for arg in args if arg.startswith("--output="))
-            tarfile.open(archive, "w").close()
+            with tarfile.open(archive, "w") as tar:
+                for name, kind, permissions in (("tools", tarfile.DIRTYPE, 0o775),
+                                                ("tools/generate", tarfile.REGTYPE, 0o775),
+                                                ("tools/template", tarfile.REGTYPE, 0o664)):
+                    entry = tarfile.TarInfo(name)
+                    entry.type, entry.mode = kind, permissions
+                    tar.addfile(entry)
         return {"rev-parse": "a" * 40, "show": "0"}.get(operation, "")
+
+    def build(self, stage, recipes, native):
+        """Run one host stage with a stand-in for its container."""
+        output = Path(tempfile.mkdtemp(dir=self.root))
+        with patch("karyo_builder.cli.command", side_effect=self.fake_command), \
+                patch("karyo_builder.cli.subprocess.run", side_effect=native):
+            result, _, stderr = self.invoke(stage, *recipes, "--output", output)
+        retained, = output.iterdir()
+        return result, stderr, retained
 
     def test_empty_source_overrides_fail_instead_of_using_the_recipe(self):
         for stage in ("package", "package-set"):
@@ -138,6 +155,102 @@ class CommandArgumentsTest(unittest.TestCase):
                     runner_args = invocation[invocation.index("/input/container.py") + 1:]
                     self.assertEqual(runner_args, ["--jobs", "2", f"--test-regex={expression}"])
 
+    @unittest.skipIf(os.name == "nt", "native output permissions")
+    def test_foreign_container_uid_reads_inputs_and_writes_only_a_private_exchange(self):
+        recipe = json.loads(self.recipe.read_text(encoding="utf-8"))
+        names = [recipe["package"]["name"], "fixture-doc"]
+        recipe["package"]["name"] = names[1]
+        other = self.root / "other.json"
+        other.write_text(json.dumps(recipe), encoding="utf-8")
+        for stage, recipes, folders in (("package", [self.recipe], ["."]),
+                                        ("package-set", [self.recipe, other], names)):
+            def native(invocation, **options):
+                self.assertIn("--cap-drop=ALL", invocation)
+                self.assertFalse([item for item in invocation
+                                  if item.startswith(("--cap-add", "--user", "--privileged"))])
+                shared = mounts(invocation)
+                exchange = shared["/output"]
+                self.assertEqual(mode(exchange.parent), 0o700)
+                self.assertEqual({mode(exchange / folder) for folder in (".", *folders)}, {0o733})
+                for root in (shared["/source"], shared["/input"]):
+                    for path in (root, *root.rglob("*")):
+                        executable = path.is_dir() or path.name == "generate"
+                        self.assertEqual(mode(path), 0o755 if executable else 0o644, path.name)
+                for name in ("distribution.json", "environment.json", "validation.json"):
+                    (exchange / name).write_text("{}")
+                for name, folder in zip(names, folders):
+                    for result in (name + "_0.1.0-1_amd64.deb", "dependencies.json", "maintainer-scripts.json"):
+                        (exchange / folder / result).write_text("{}")
+                return subprocess.CompletedProcess(invocation, 0)
+
+            with self.subTest(stage=stage):
+                previous = os.umask(0o077)
+                try:
+                    result, stderr, published = self.build(stage, recipes, native)
+                finally:
+                    os.umask(previous)
+                self.assertEqual((result, stderr), (0, ""))
+                self.assertFalse(published.name.startswith("."))
+                expected = {"build.log", "distribution.json", "environment.json", "validation.json",
+                            "manifest.json", "SHA256SUMS", *folders} - {"."}
+                for name, folder in zip(names, folders):
+                    artifact = Path(folder) / (name + "_0.1.0-1_amd64.deb")
+                    self.assertEqual(mode(published / artifact), 0o644)
+                    expected.update((Path(folder) / item).as_posix() for item in (
+                        artifact.name, "dependencies.json", "maintainer-scripts.json", "manifest.json", "SHA256SUMS"))
+                self.assertEqual({path.relative_to(published).as_posix() for path in published.rglob("*")}, expected)
+
+    def test_failed_container_keeps_partial_results_and_its_status(self):
+        def native(invocation, **options):
+            (mounts(invocation)["/output"] / "distribution.json").write_text("{}")
+            return subprocess.CompletedProcess(invocation, 7)
+
+        result, stderr, failed = self.build("package", [self.recipe], native)
+        self.assertEqual(result, 1)
+        self.assertIn("Package build exited with status 7", stderr)
+        self.assertTrue(failed.name.startswith(".failed-"))
+        self.assertEqual({path.name for path in failed.iterdir()}, {"build.log", "distribution.json"})
+
+    def test_interrupted_container_keeps_partial_results(self):
+        def native(invocation, **options):
+            (mounts(invocation)["/output"] / "distribution.json").write_text("{}")
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            self.build("package", [self.recipe], native)
+        failed, = self.root.glob("*/.failed-*")
+        self.assertEqual({path.name for path in failed.iterdir()}, {"build.log", "distribution.json"})
+
+    def test_uncollectable_output_is_never_published_or_reported_over_a_failure(self):
+        for status, message in ((0, "File exists"), (7, "Package build exited with status 7")):
+            def native(invocation, **options):
+                exchange = mounts(invocation)["/output"]
+                for name in ("build.log", "distribution.json"):
+                    (exchange / name).write_text("container output")
+                return subprocess.CompletedProcess(invocation, status)
+
+            with self.subTest(status=status):
+                result, stderr, failed = self.build("package", [self.recipe], native)
+                self.assertEqual(result, 1)
+                self.assertIn(message, stderr)
+                self.assertTrue(failed.name.startswith(".failed-"))
+                self.assertFalse((failed / "manifest.json").exists())
+                self.assertEqual((failed / "build.log").read_bytes(), b"")
+                self.assertTrue((failed / ".exchange/output/distribution.json").is_file())
+
+    @unittest.skipIf(os.name == "nt", "native symlink fixture")
+    def test_linked_container_output_is_rejected_before_copying(self):
+        def native(invocation, **options):
+            exchange = mounts(invocation)["/output"]
+            (exchange / "distribution.json").write_text("{}")
+            (exchange / "validation.json").symlink_to(self.recipe)
+            return subprocess.CompletedProcess(invocation, 0)
+
+        result, stderr, failed = self.build("package", [self.recipe], native)
+        self.assertEqual(result, 1)
+        self.assertIn("only regular files", stderr)
+        self.assertEqual({path.name for path in failed.iterdir()}, {"build.log", ".exchange"})
+
     def test_plan_rejects_an_empty_output_but_keeps_it_optional(self):
         configuration = self.root / "distro.yaml"
         configuration.write_text(json.dumps({
@@ -159,6 +272,17 @@ class CommandArgumentsTest(unittest.TestCase):
 def main_with_args(args):
     with patch("sys.argv", ["karyo-builder", *args]):
         return main()
+
+
+def mode(path):
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+def mounts(invocation):
+    """Map container paths to the host directories bound there."""
+    rows = [item.removeprefix("type=bind,source=").removesuffix(",readonly").split(",target=")
+            for item in invocation if item.startswith("type=bind,")]
+    return {target: Path(source) for source, target in rows}
 
 
 if __name__ == "__main__":

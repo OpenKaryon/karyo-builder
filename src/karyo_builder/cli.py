@@ -35,6 +35,64 @@ def mount(path, destination, readonly=True):
     return f"type=bind,source={value},target={destination}{suffix}"
 
 
+def share_inputs(directory):
+    """Make a disposable input copy readable by any container UID, whatever the host umask."""
+    for path in (directory, *directory.rglob("*")):
+        if not path.is_symlink():
+            executable = path.is_dir() or path.stat().st_mode & 0o100
+            path.chmod(0o755 if executable else 0o644)
+
+
+def open_exchange(staged, folders=()):
+    """Create the only directory that a build container may write into.
+
+    Container root without DAC overrides is just another UID to the files of an
+    ordinary host user. The private parent keeps other host users out. Package
+    folders are created here because their owner must be able to empty them.
+    """
+    private = staged / ".exchange"
+    private.mkdir(mode=0o700)
+    exchange = private / "output"
+    for path in (exchange, *(exchange / name for name in folders)):
+        path.mkdir()
+        path.chmod(0o733)
+    return exchange
+
+
+def collect_output(exchange, staged):
+    """Copy container results into staging as files owned by the invoking user."""
+    paths = sorted(exchange.rglob("*"))
+    if any(path.is_symlink() or not (path.is_file() or path.is_dir()) for path in paths):
+        raise ValueError("Container output must contain only regular files and directories")
+    for path in paths:
+        target = staged / path.relative_to(exchange)
+        if path.is_dir():
+            target.mkdir()
+        else:
+            with path.open("rb") as source, target.open("xb") as destination:
+                shutil.copyfileobj(source, destination)
+        # These modes must not follow the host umask: signing and image capture
+        # keep them, and the APT sandbox user reads the captured repository.
+        target.chmod(0o755 if path.is_dir() else 0o644)
+
+
+def run_container(invocation, exchange, staged):
+    """Run one container, collect its results into staging and return its status."""
+    status = None
+    try:
+        with (staged / "build.log").open("wb") as log:
+            status = subprocess.run(invocation, stdout=log, stderr=subprocess.STDOUT).returncode
+    finally:
+        try:
+            collect_output(exchange, staged)
+            shutil.rmtree(exchange.parent)
+        except (OSError, ValueError):
+            # Keep usable partial results without masking the original failure.
+            if status == 0:
+                raise
+    return status
+
+
 @dataclass(frozen=True)
 class PackageInput:
     path: Path
@@ -121,13 +179,16 @@ def package(args):
             shutil.copyfile(dependency_runner, input_dir / "dependencies.py")
             runner_hash = sha256(input_dir / "container.py")
             dependency_hash = sha256(input_dir / "dependencies.py")
+            share_inputs(exported)
+            share_inputs(input_dir)
+            exchange = open_exchange(staged, [recipe["package"]["name"] for recipe in recipes] if batch else ())
             invocation = [
                 "docker", "run", "--rm", "--network=none", "--cpus", str(args.jobs),
                 "--memory=4g", "--pids-limit=512", "--cap-drop=ALL",
                 "--security-opt=no-new-privileges",
                 "--mount", mount(exported, "/source"),
                 "--mount", mount(input_dir, "/input"),
-                "--mount", mount(staged, "/output", readonly=False),
+                "--mount", mount(exchange, "/output", readonly=False),
                 "--env", f"SOURCE_DATE_EPOCH={source_time}",
                 "--env", "LANG=C.UTF-8", "--env", "HOME=/tmp/home",
                 "--env", "QT_QPA_PLATFORM=offscreen",
@@ -139,10 +200,9 @@ def package(args):
             elif args.test_regex is not None:
                 # Keep a leading dash in the expression from looking like an option.
                 invocation.append(f"--test-regex={args.test_regex}")
-            with (staged / "build.log").open("wb") as log:
-                result = subprocess.run(invocation, stdout=log, stderr=subprocess.STDOUT)
-            if result.returncode:
-                raise RuntimeError(f"Package build exited with status {result.returncode}")
+            status = run_container(invocation, exchange, staged)
+            if status:
+                raise RuntimeError(f"Package build exited with status {status}")
             environment = {
                 "image_id": image_id,
                 "packages": json.loads((staged / "environment.json").read_text(encoding="utf-8")),

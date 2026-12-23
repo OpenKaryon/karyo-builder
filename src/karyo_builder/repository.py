@@ -4,12 +4,11 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import tempfile
 import uuid
 
 from . import __version__
-from .cli import command, mount, sha256
+from .cli import command, mount, open_exchange, run_container, sha256, share_inputs
 from .repository_recipe import capture_recipe
 
 
@@ -42,15 +41,16 @@ def build_repository(args):
             recipe, recipe_hash = capture_recipe(args.recipe, inputs)
             runner = Path(__file__).with_name("repository_container.py")
             shutil.copyfile(runner, inputs / "repository_container.py")
+            share_inputs(inputs)
+            exchange = open_exchange(staged)
             invocation = ["docker", "run", "--rm", "--network=none", "--cpus=1", "--memory=768m",
                           "--pids-limit=128", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-                          "--mount", mount(inputs, "/input"), "--mount", mount(staged, "/output", readonly=False),
+                          "--mount", mount(inputs, "/input"), "--mount", mount(exchange, "/output", readonly=False),
                           "--env", "LANG=C.UTF-8", "--env", "HOME=/tmp/home",
                           "--entrypoint", "python3", image_id, "/input/repository_container.py"]
-            with (staged / "build.log").open("wb") as log:
-                result = subprocess.run(invocation, stdout=log, stderr=subprocess.STDOUT)
-            if result.returncode:
-                raise RuntimeError(f"Repository generation exited with status {result.returncode}; see build.log")
+            status = run_container(invocation, exchange, staged)
+            if status:
+                raise RuntimeError(f"Repository generation exited with status {status}; see build.log")
             artifacts = file_inventory(staged / "repository")
             if not artifacts or any(item["file"].endswith(("/InRelease", "/Release.gpg")) for item in artifacts):
                 raise RuntimeError("Repository stage must produce unsigned package indexes")

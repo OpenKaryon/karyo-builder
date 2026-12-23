@@ -18,7 +18,14 @@ def run(*args):
     return result.stdout
 
 
-def main():
+def open_directories(root):
+    """Let the collecting host user, who may have another UID, remove this tree."""
+    for path in (root, *root.rglob("*")):
+        if path.is_dir() and not path.is_symlink():
+            path.chmod(0o777)
+
+
+def generate(output):
     spec = json.loads(Path("/input/repository-recipe.json").read_text())
     release = platform.freedesktop_os_release()
     if (release.get("ID"), release.get("VERSION_ID"), release.get("VERSION_CODENAME")) != ("debian", "13", "trixie"):
@@ -55,7 +62,6 @@ def main():
     work = Path("/tmp/repository-work")
     config = work / "conf"
     config.mkdir(parents=True)
-    output = Path("/output/repository")
     output.mkdir()
     architectures = " ".join(targets + (["source"] if any(i["file"].endswith(".dsc") for i in spec["inputs"]) else []))
     values = {"Origin": spec["origin"], "Label": spec["label"], "Suite": spec["codename"],
@@ -81,6 +87,13 @@ def main():
                    "packages": sorted(run("dpkg-query", "-W", "-f=${binary:Package}=${Version}\n").splitlines())}
     Path("/output/environment.json").write_text(json.dumps(environment, indent=2) + "\n")
     Path("/output/binary-inputs.json").write_text(json.dumps(controls, indent=2) + "\n")
+
+
+def main(output=Path("/output/repository")):
+    try:
+        generate(output)
+    finally:
+        open_directories(output)
 
 
 if __name__ == "__main__":

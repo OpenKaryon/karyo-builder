@@ -5,6 +5,7 @@ import copy
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -14,6 +15,7 @@ import unittest
 from unittest.mock import patch
 
 from karyo_builder.source_package import build_source_package, validate_receipt, validate_source_image
+from test_recipe import mode, mounts
 
 
 class SourceReceiptTest(unittest.TestCase):
@@ -102,7 +104,7 @@ class SourceReceiptTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "different distribution"):
             validate_receipt(self.receipt, self.spec, self.root)
 
-    def build(self, output, interrupted=None):
+    def build(self, output, interrupted=None, status=0):
         """Run the host stage with a stand-in for the container's /output writes."""
         write_text, rename = Path.write_text, Path.rename
 
@@ -112,14 +114,16 @@ class SourceReceiptTest(unittest.TestCase):
             return self.spec, "a" * 64
 
         def native(invocation, **options):
-            target = next(item for item in invocation if item.endswith(",target=/output"))
-            staged = Path(target.removeprefix("type=bind,source=").removesuffix(",target=/output"))
+            shared = mounts(invocation)
+            inputs, exchange = shared["/input"], shared["/output"]
+            self.modes = ([mode(exchange.parent), mode(exchange)],
+                          {(path.is_dir(), mode(path)) for path in (inputs, *inputs.rglob("*"))})
             for path in self.root.iterdir():
                 if path.is_file():
-                    shutil.copyfile(path, staged / path.name)
-            (staged / "environment.json").write_bytes(b'["fixture=1"]\n')
-            (staged / "result.json").write_bytes(json.dumps(self.receipt).encode())
-            return subprocess.CompletedProcess(invocation, 0)
+                    shutil.copyfile(path, exchange / path.name)
+            (exchange / "environment.json").write_bytes(b'["fixture=1"]\n')
+            (exchange / "result.json").write_bytes(json.dumps(self.receipt).encode())
+            return subprocess.CompletedProcess(invocation, status)
 
         def interrupted_write(path, data, **options):
             if path.name != interrupted:
@@ -158,6 +162,27 @@ class SourceReceiptTest(unittest.TestCase):
         self.assertEqual(manifest["binaries"], {"fixture": "fixture.deb", "fixture-data": name})
         self.assertEqual((published / "SHA256SUMS").read_text().splitlines(),
                          [item["sha256"] + "  " + item["file"] for item in self.receipt["artifacts"]])
+
+    @unittest.skipIf(os.name == "nt", "native output permissions")
+    def test_foreign_container_uid_reads_inputs_and_writes_only_a_private_exchange(self):
+        previous = os.umask(0o077)
+        try:
+            self.build(self.root / "out")
+        finally:
+            os.umask(previous)
+        self.assertEqual(self.modes, ([0o700, 0o733], {(True, 0o755), (False, 0o644)}))
+        published, = (self.root / "out").iterdir()
+        self.assertTrue((published / "manifest.json").is_file())
+        self.assertFalse((published / ".exchange").exists())
+
+    def test_failed_container_keeps_partial_packages_and_its_status(self):
+        with self.assertRaisesRegex(RuntimeError, "exited with status 7"):
+            self.build(self.root / "out", status=7)
+        failed, = (self.root / "out").iterdir()
+        self.assertTrue(failed.name.startswith(".failed-source-"))
+        self.assertTrue((failed / "fixture.deb").is_file())
+        for name in (".exchange", "manifest.json"):
+            self.assertFalse((failed / name).exists())
 
     def test_interrupted_publication_does_not_retain_a_success_manifest(self):
         for interrupted in ("manifest.json", "SHA256SUMS", "publication"):

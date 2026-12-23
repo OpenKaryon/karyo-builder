@@ -1,11 +1,20 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import contextlib
 import hashlib
+import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
+from karyo_builder import repository_container
+from karyo_builder.repository import build_repository
 from karyo_builder.repository_recipe import capture_recipe
+from test_recipe import mode, mounts
 
 
 class RepositoryInputsTest(unittest.TestCase):
@@ -99,6 +108,88 @@ class RepositoryInputsTest(unittest.TestCase):
         self.input("fixture_1.0_all.deb", b"fixture")["sha256"] = "0" * 64
         with self.assertRaisesRegex(ValueError, "SHA256 mismatch"):
             self.capture()
+
+
+@unittest.skipIf(os.name == "nt", "native output permissions")
+class RepositoryStageTest(unittest.TestCase):
+    files = ["dists/trixie/Release", "dists/trixie/main/binary-amd64/Packages",
+             "pool/main/f/fixture/fixture_1.0_all.deb"]
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        (self.root / "fixture_1.0_all.deb").write_bytes(b"fixture")
+        self.recipe = self.root / "recipe.json"
+        self.recipe.write_text(json.dumps({
+            "schema": 1, "codename": "trixie", "component": "main", "architecture": "amd64",
+            "origin": "Karyo QA", "label": "Karyo QA",
+            "inputs": [{"path": "fixture_1.0_all.deb", "sha256": hashlib.sha256(b"fixture").hexdigest()}]}))
+
+    def build(self, status=0, killed=False):
+        """Run the host stage around the real runner entry with synthetic reprepro output."""
+        def generate(output):
+            for name in self.files:
+                (output / name).parent.mkdir(parents=True)
+                (output / name).write_bytes(b"fixture")
+            # An ordinary host user cannot empty these, like directories of another owner.
+            for path in (output, *output.rglob("*")):
+                if path.is_dir():
+                    path.chmod(0o555)
+            if status:
+                raise RuntimeError("synthetic reprepro failure")
+            (output.parent / "environment.json").write_text("{}")
+            (output.parent / "binary-inputs.json").write_text("[]")
+
+        def native(invocation, **options):
+            shared = mounts(invocation)
+            inputs, exchange = shared["/input"], shared["/output"]
+            self.modes = ([mode(exchange.parent), mode(exchange)],
+                          {(path.is_dir(), mode(path)) for path in (inputs, *inputs.rglob("*"))})
+            with patch.object(repository_container, "generate", generate), contextlib.suppress(RuntimeError):
+                # A killed runner never reaches its own final step.
+                (generate if killed else repository_container.main)(exchange / "repository")
+            return subprocess.CompletedProcess(invocation, status)
+
+        image = json.dumps([{"Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "amd64"}])
+        output, error = Path(tempfile.mkdtemp(dir=self.root)), None
+        args = SimpleNamespace(recipe=self.recipe, output=output, image="fixture")
+        previous = os.umask(0o077)
+        try:
+            with (patch("karyo_builder.repository.command", return_value=image),
+                  patch("subprocess.run", side_effect=native), contextlib.redirect_stdout(io.StringIO())):
+                build_repository(args)
+        except RuntimeError as caught:
+            error = caught
+        finally:
+            os.umask(previous)
+        retained, = output.iterdir()
+        return retained, error
+
+    def test_nested_foreign_directories_become_an_ordinary_public_repository(self):
+        published, error = self.build()
+        self.assertIsNone(error)
+        self.assertEqual(self.modes, ([0o700, 0o733], {(True, 0o755), (False, 0o644)}))
+        self.assertTrue(published.name.startswith("karyo-repository-"))
+        self.assertEqual({path.name for path in published.iterdir()},
+                         {"build.log", "repository", "environment.json", "binary-inputs.json",
+                          "manifest.json", "SHA256SUMS"})
+        manifest = json.loads((published / "manifest.json").read_text())
+        self.assertEqual([item["file"] for item in manifest["files"]], self.files)
+        repository = published / "repository"
+        self.assertEqual({(path.is_dir(), mode(path)) for path in (repository, *repository.rglob("*"))},
+                         {(True, 0o755), (False, 0o644)})
+
+    def test_failed_generation_keeps_partial_indexes_and_its_status(self):
+        for status, killed in ((1, False), (137, True)):
+            with self.subTest(status=status):
+                failed, error = self.build(status, killed)
+                self.assertIn(f"exited with status {status}", str(error))
+                self.assertTrue(failed.name.startswith(".failed-repository-"))
+                self.assertEqual((failed / "repository" / self.files[0]).read_bytes(), b"fixture")
+                self.assertFalse((failed / "manifest.json").exists())
+                if not killed:
+                    self.assertFalse((failed / ".exchange").exists())
 
 
 if __name__ == "__main__":
