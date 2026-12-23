@@ -188,23 +188,47 @@ def package_identity(path):
     return {'package': name, 'version': version, 'architecture': architecture}
 
 
+def package_key(item):
+    return item['package'] + (':i386' if item['architecture'] == 'i386' else '')
+
+
+def deferred_packages(selected, packages):
+    """Keep exact pins visible even when the image resolver must supply them."""
+    captured = {package_key(item) for item in packages}
+    return [name + ('=' + version if version else '') for name, version in sorted(selected.items())
+            if name not in captured]
+
+
+def reject_ambiguous(root, items):
+    """Report all duplicates before a name-keyed mapping can hide one."""
+    grouped = {}
+    for item in items:
+        grouped.setdefault(package_key(item), []).append({'file': item['file'], 'version': item['version']})
+    conflicts = [{'package': key, 'inputs': sorted(rows, key=lambda row: (row['version'], row['file']))}
+                 for key, rows in sorted(grouped.items()) if len(rows) > 1]
+    if conflicts:
+        write(root / 'conflicting-inputs.json', encoded({'schema': 1, 'conflicts': conflicts}))
+        raise ValueError('Select one version of each enabled package architecture; '
+                         'inspect the retained conflicting-inputs.json')
+
+
 def freeze_packages(root, value, selected):
-    result, identities = [], set()
+    result = []
     paths = sorted((root / 'local-packages').glob('*.deb'))
     paths.extend(sorted((root / 'local-archives').glob('*/pool/**/*.deb')))
     paths.extend(sorted((root / 'apt/packages').glob('*.deb')))
     enabled = {'all', 'amd64', *value['system']['foreign_architectures']}
-    for path in paths:
-        item = package_identity(path)
-        key = item['package'] + (':i386' if item['architecture'] == 'i386' else '')
-        if key in identities or item['architecture'] not in enabled:
+    items = [dict(package_identity(path), file=path.relative_to(root).as_posix()) for path in paths]
+    reject_ambiguous(root, items)
+    for path, item in zip(paths, items):
+        key = package_key(item)
+        if item['architecture'] not in enabled:
             raise ValueError('Select one version of each enabled package architecture')
         if key in selected and selected[key] and selected[key] != item['version']:
             raise ValueError('Captured package does not match the selected exact version')
-        identities.add(key)
         if key in selected or not path.is_relative_to(root / 'local-archives'):
             selected[key] = item['version']
-        result.append(dict(item, file=path.relative_to(root).as_posix(), sha256=sha256(path), bytes=path.stat().st_size))
+        result.append(dict(item, sha256=sha256(path), bytes=path.stat().st_size))
     return result
 
 
@@ -221,8 +245,9 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
     value['system']['foreign_architectures'] = list(dict.fromkeys(
         [*base.get('foreign_architectures', []), *value['system']['foreign_architectures']]))
     local = capture_local(configuration, value, root)
-    available = {item['package'] + (':i386' if item['architecture'] == 'i386' else ''): item['version']
-                 for item in local if 'package' in item}
+    binaries = [item for item in local if 'package' in item]
+    reject_ambiguous(root, binaries)
+    available = {package_key(item): item['version'] for item in binaries}
     missing = []
     for selector in value['packages']['require_local']:
         name, _, version = selector.partition('=')
@@ -253,6 +278,7 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
     record = {'schema': 1, 'kind': 'distribution-inputs', 'status': 'captured', 'builder_version': __version__,
               'configuration_sha256': sha256_bytes(raw), 'source': source, 'packages': packages,'archive_inputs':archive_inputs,
               'selected_packages': [name + ('=' + version if version else '') for name, version in sorted(selected.items())],
+              'deferred_packages': deferred_packages(selected, packages),
               'dependency_scope': 'Selected local and declared repository inputs; image resolution records Debian dependencies'}
     # The bare source contains links/metadata owned by Git. Its commit and archive
     # are verified separately; all package/configuration data has an exact inventory.

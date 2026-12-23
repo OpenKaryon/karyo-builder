@@ -109,6 +109,8 @@ class DistributionCompilerTest(unittest.TestCase):
             configuration, secrets, source = self.fixture(root)
             fetched = root / 'inputs'
             record = fetch_distribution(configuration, fetched)
+            self.assertIn('karyo-profile-encryption', record['deferred_packages'])
+            self.assertNotIn('example-tool=1.0', record['deferred_packages'])
             original_revision = record['source']['revision']
             (source / 'live/includes.chroot/fixture.txt').write_text('later configuration')
             command('git', '-C', str(source), 'add', '.')

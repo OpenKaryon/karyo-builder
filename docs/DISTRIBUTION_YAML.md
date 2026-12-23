@@ -44,7 +44,12 @@ credentials. Confidential file references become numbered external slots with
 no secret values or hashes on the medium. Public recipes reject these slots.
 
 On a separate trusted Linux system run the following command as root with the
-same composition and an empty destination on separate protected storage.
+same composition and an unused destination name on separate protected storage.
+The parent directory must already exist and be under the operator's control.
+Export validates all fields before writing private staging files. Publication
+requires Linux support for `renameat2` with `RENAME_NOREPLACE`. Existing names,
+including empty directories, are preserved. After a power loss, check this
+protected storage for leftover `.karyo-seeds-*` directories before reuse.
 
     karyo-builder export-seeds distro.yaml --secrets /srv/private/secrets.yaml --output /run/seeds
 
@@ -69,6 +74,14 @@ files become signed installation-media archive inputs in the later repository
 stage; Builder does not silently replace a base pin. Declared APT scopes capture
 their selected binaries, not their full Debian dependency closure or upstream
 source releases. Native image resolution records those dependencies separately.
+
+The private `capture.json` lists selected packages without a captured binary
+in `deferred_packages`. An exact version pin can still require a download.
+For an offline build, review this list before preparation and include required
+packages such as `karyo-profile-encryption` in `packages.require_local`.
+This list covers direct selections only. Conflicting binary inputs, including
+duplicate copies of a version, stop capture with a private
+`conflicting-inputs.json` listing the conflicting files and versions.
 
 `packages.require_local` declares mandatory local package selectors. Missing or
 wrong versions stop capture before contacting vendor repositories and are listed

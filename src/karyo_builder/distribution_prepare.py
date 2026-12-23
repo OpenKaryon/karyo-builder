@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile frozen YAML inputs into internal image, archive and runtime plans."""
 import copy
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
+import tempfile
 
 from .apt_sources import Catalog, install
 from .configuration_yaml import read_yaml
@@ -107,18 +109,51 @@ def export_seeds(configuration, secrets_path, destination):
     if not selected and not protected_plan(value):
         raise ValueError('No external files are declared')
     secrets = read_yaml(secrets_path, private=True)[0]
-    launches = list(_chain_seeds(plan, secrets))
-    names = [name for name, _ in selected] + [name for name, _ in launches]
-    directory = outside_git(destination)
-    directory.mkdir(mode=0o700)
-    for name, entry in selected:
-        write(directory / name, checked_data(entry, secrets))
-    for name, data in launches:
-        write(directory / name, data)
+
+    def payloads():
+        for name, entry in selected:
+            yield name, checked_data(entry, secrets)
+        yield from _chain_seeds(plan, secrets)
+
+    # Validate in memory first. Generate the same bytes from the same parsed
+    # data during staging to avoid retaining hundreds of copies of one field.
+    names = [name for name, _ in payloads()]
     canonical = (json.dumps(plan, sort_keys=True, ensure_ascii=False) + '\n').encode()
-    write(directory / 'binding.json', encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(),
-                                               'files': names}))
+    binding = encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(), 'files': names})
+    target = Path(destination)
+    if not target.name or target.name == '..':
+        raise ValueError('Select a new seed directory')
+    # Resolve only the parent. Even a dangling link occupies the final name.
+    _publish_private(outside_git(target.parent) / target.name, payloads(), binding)
     return {'status': 'exported', 'files': len(names)}
+
+
+def _rename_new(staged, destination):
+    """Linux renameat2 publishes a complete directory only at a vacant name."""
+    at_fdcwd, noreplace = -100, 1
+    try:
+        rename = ctypes.CDLL(None, use_errno=True).renameat2
+    except AttributeError:
+        raise ValueError('Seed publication requires Linux renameat2') from None
+    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+    rename.restype = ctypes.c_int
+    if rename(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(destination), noreplace):
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error))
+
+
+def _publish_private(directory, payloads, binding):
+    # A private sibling keeps publication on the same filesystem.
+    staged = Path(tempfile.mkdtemp(prefix='.karyo-seeds-', dir=directory.parent))
+    try:
+        for name, data in payloads:
+            write(staged / name, data)
+        write(staged / 'binding.json', binding)
+        _rename_new(staged, directory)
+    except BaseException:
+        # Surface cleanup failures because the temporary files contain secrets.
+        shutil.rmtree(staged)
+        raise
 
 
 def copy_inputs(source, target, records):
