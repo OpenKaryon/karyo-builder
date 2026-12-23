@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
+import tempfile
 import uuid
 
 from . import __version__
@@ -19,6 +20,9 @@ from .image_packages import package_plan, reconcile
 from .image_size import image_size_report
 from .repository import file_inventory
 from .private_overlay import capture_private_overlay, merge_private_overlay, protect_private_artifacts
+from .source_snapshot import environment as git_environment
+
+LFS_POINTER = b'version https://git-lfs.github.com/spec/'
 
 
 def native_environment():
@@ -95,24 +99,67 @@ def install_media_archive(include, repository, component):
 
 def capture_configuration(source, reference, directory, destination):
     source = Path(source).resolve(strict=True)
-    revision = command(['git', '-C', str(source), 'rev-parse', '--verify', '--end-of-options', reference + '^{commit}'])
-    archive = destination.parent / 'configuration.tar'
-    command(['git', '-C', str(source), 'archive', '--format=tar', '--output=' + str(archive),
-             revision, '--', directory])
+    # An inherited GIT_DIR must not redirect the selected checkout. Other
+    # settings stay: safe.directory may be required to read its metadata.
+    selected = {key: value for key, value in os.environ.items() if key not in (
+        'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
+        'GIT_ALTERNATE_OBJECT_DIRECTORIES')}
+
+    def locate(*arguments):
+        return command(['git', '-C', str(source), 'rev-parse', *arguments], env=selected)
+
+    revision = locate('--verify', '--end-of-options', reference + '^{commit}')
+    objects = locate('--path-format=absolute', '--git-path', 'objects')
+    # The selected source may itself be a subdirectory of its repository.
+    selection = locate('--show-prefix') + directory
+    archive = destination.absolute().parent / 'configuration.tar'
+    # Git archive always applies info/attributes and conversion settings of its
+    # own repository. Read the objects through an empty one, so that only
+    # attributes committed in the selected revision can affect the export.
+    with tempfile.TemporaryDirectory(prefix='.configuration-git-', dir=archive.parent) as isolated:
+        environment = {**git_environment(), 'GIT_ATTR_NOSYSTEM': '1'}
+        command(['git', 'init', '--quiet', '--bare', '--template=',
+                 '--object-format=' + ('sha256' if len(revision) == 64 else 'sha1'), isolated], env=environment)
+        environment['GIT_OBJECT_DIRECTORY'] = objects
+        git = ['git', '--literal-pathspecs', '-c', 'core.attributesFile=' + os.devnull, '--git-dir=' + isolated]
+        # Git archive would silently export a submodule as an empty directory.
+        entries = command([*git, 'ls-tree', '-r', revision, '--', selection], env=environment)
+        if any(line.startswith('160000 ') for line in entries.splitlines()):
+            raise ValueError('Image configuration cannot contain submodules')
+        command([*git, 'archive', '--format=tar', '--output=' + str(archive),
+                 revision, '--', selection], env=environment)
     destination.mkdir()
     with tarfile.open(archive) as tar:
         if any(not member.isfile() and not member.isdir() for member in tar.getmembers()):
             raise ValueError('Initial image configuration supports regular files and directories only')
         tar.extractall(destination, filter='data')
-    config = destination / directory
+    config = destination / selection
     # tarfile's data filter deliberately leaves directory modes to umask.
     # Normalize only the public Git configuration, before any overlay merge.
     for path in config.rglob('*'):
         if path.is_dir():
             path.chmod(0o755)
+            continue
+        with path.open('rb') as stream:
+            if stream.read(len(LFS_POINTER)) == LFS_POINTER:
+                raise ValueError('Image configuration cannot contain Git LFS pointers')
     if not config.is_dir() or any(p.name not in ('includes.chroot', 'hooks', 'bootloaders', 'rootfs') for p in config.iterdir()):
         raise ValueError('Image configuration may provide includes.chroot, hooks, bootloaders and rootfs only')
     return config, {'revision': revision, 'archive_sha256': sha256(archive), 'directory': directory}
+
+
+def install_configuration(config, destination):
+    """Replace stock hook links from lb config; never write to their host targets."""
+    for folder, _, _ in os.walk(config):
+        relative = Path(folder).relative_to(config)
+        if (destination / relative).is_symlink():
+            raise ValueError('Image configuration overlaps a linked build directory')
+
+    def replace(source, target):
+        if os.path.islink(target):
+            os.unlink(target)
+        return shutil.copy2(source, target)
+    shutil.copytree(config, destination, copy_function=replace, dirs_exist_ok=True)
 
 
 def live_build_arguments(recipe):
@@ -189,7 +236,7 @@ def build_image(args):
         arguments = live_build_arguments(recipe)
         with (result / 'build.log').open('wb') as log:
             run_image_stage(arguments, build, log)
-            shutil.copytree(config, build / 'config', dirs_exist_ok=True)
+            install_configuration(config, build / 'config')
             lists = build / 'config/package-lists'
             lists.mkdir(exist_ok=True)
             (lists / 'karyo.list.chroot').write_text('\n'.join(plan['packages']) + '\n')
