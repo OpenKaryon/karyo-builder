@@ -3,9 +3,8 @@
 from email.parser import Parser
 import hashlib
 from pathlib import Path
-import subprocess
 
-from .image_inputs import is_installed
+from .image_inputs import is_installed, tool_output
 
 
 def sha256(path):
@@ -46,9 +45,9 @@ def package_sizes(status):
 def image_size_report(build, iso):
     build, iso = Path(build), Path(iso)
     squashfs = build / 'binary/live/filesystem.squashfs'
-    listing = subprocess.check_output(['unsquashfs', '-lln', str(squashfs)], text=True)
+    listing = tool_output(['unsquashfs', '-lln', str(squashfs)])
     files = regular_files(listing)
-    status = subprocess.check_output(['unsquashfs', '-cat', str(squashfs), 'var/lib/dpkg/status'], text=True)
+    status = tool_output(['unsquashfs', '-cat', str(squashfs), 'var/lib/dpkg/status'])
     packages, missing = package_sizes(status)
     categories = {'firmware':('usr/lib/firmware/', 'lib/firmware/'),
                   'kernel_modules':('usr/lib/modules/', 'lib/modules/'),

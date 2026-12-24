@@ -1,7 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import os
+from pathlib import Path
+import subprocess
+import tempfile
 import unittest
 
-from karyo_builder.image_size import package_sizes, regular_files
+from karyo_builder.image_size import image_size_report, package_sizes, regular_files
+from test_image_inputs import DIAGNOSTIC, answer, quiet_tools
 
 
 class ImageSizeTest(unittest.TestCase):
@@ -42,3 +47,42 @@ Architecture: all
         self.assertEqual([(v['package'], v['installed_size_kib']) for v in packages],
                          [('first', 120), ('held', 30)])
         self.assertEqual(missing, [])
+
+
+@unittest.skipUnless(os.name == 'posix', 'native tool descriptors')
+class NativeDiagnosticsTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.build = Path(temporary.name)
+        self.image = self.build / 'binary/live/filesystem.squashfs'
+        self.image.parent.mkdir(parents=True)
+        self.image.write_bytes(b'fixture')
+
+    def report(self, override=''):
+        """Answer both native calls, unless an earlier shell case overrides one."""
+        script = (DIAGNOSTIC + 'case $1 in\n' + override +
+                  '-lln) ' + answer('-rw-r--r-- 0/0 42 2026-11-26 17:59 squashfs-root/usr/share/file\n') + ';;\n' +
+                  '-cat) ' + answer('Package: tool\nStatus: install ok installed\nVersion: 1\n'
+                                    'Architecture: amd64\n') + ';;\nesac\n')
+        with quiet_tools({'unsquashfs': script}):
+            return image_size_report(self.build, self.image)
+
+    def test_report_is_complete_while_both_calls_emit_diagnostics(self):
+        report = self.report()
+        self.assertEqual((report['rootfs']['regular_paths'], report['installed_packages']), (1, 1))
+
+    def test_absent_failed_and_malformed_calls_remain_distinct(self):
+        with quiet_tools({}), self.assertRaises(FileNotFoundError) as caught:
+            image_size_report(self.build, self.image)
+        self.assertEqual(caught.exception.filename, 'unsquashfs')
+        failure = ') printf "%s: cannot read squashfs-root/private tree/file, stopping\\n" "$2" >&2; exit 1;;\n'
+        for mode in ('-lln', '-cat'):
+            with self.subTest(mode=mode):
+                with self.assertRaises(subprocess.CalledProcessError) as caught:
+                    self.report(mode + failure)
+                self.assertEqual(str(caught.exception), "Command 'unsquashfs' returned non-zero exit status 1.")
+                self.assertIsNone(caught.exception.stderr)
+                self.assertIn(b'cannot read squashfs-root/private tree/file', caught.exception.__context__.stderr)
+                with self.assertRaises(ValueError):
+                    self.report(mode + ') ;;\n')

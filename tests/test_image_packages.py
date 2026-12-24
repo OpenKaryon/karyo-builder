@@ -104,7 +104,7 @@ class FinalInventoryTest(unittest.TestCase):
         status = ('Package: provider\nStatus: install ok installed\nArchitecture: amd64\nVersion: 5\n'
                   'Provides: alias,\n feature (= 2:1)\nReplaces: legacy\n\n')
         provides = {}
-        with patch('subprocess.check_output', return_value=status):
+        with patch('subprocess.check_output', return_value=status.encode()):
             key, = installed_identities('fixture', provides)
         rows = [dict(package=key[0], version=key[1], architecture=key[2], provides=provides[key])]
         matched = self.check(['alias', 'feature=2:1'], rows)

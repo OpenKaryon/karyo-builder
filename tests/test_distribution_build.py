@@ -1,17 +1,26 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import copy
+from functools import partial
+import io
 import json
 from pathlib import Path
+import subprocess
+import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from karyo_builder import distribution_prepare
+from karyo_builder import distribution_build, distribution_prepare
+from karyo_builder.cli import main
 from karyo_builder.distribution_build import build_distribution
 from karyo_builder.distribution_inputs import encoded, sha256_bytes, write
 from karyo_builder.distribution_prepare import copy_inputs, export_seeds, prepare_distribution
 from karyo_builder.distribution_recipe import validate_distribution
+from karyo_builder.image import native_environment
+from karyo_builder.image_packages import package_plan, reconcile
 from karyo_builder.repository_recipe import capture_recipe
 from test_distribution_recipe import configuration
 
@@ -61,6 +70,7 @@ class DistributionBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'wrong host'):
             build_distribution(SimpleNamespace(), native=native)
 
+
     def test_invalid_placement_is_rejected_before_creating_the_workspace(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()
@@ -88,6 +98,178 @@ class DistributionBuildTest(unittest.TestCase):
             # Results may still be placed in the workspace, beside the prepared sources.
             with self.assertRaisesRegex(RuntimeError, 'capture stage'):
                 build(mock.Mock(side_effect=RuntimeError('capture stage')), dict(output=root / 'job/results'))
+
+
+class PublicOutputTest(unittest.TestCase):
+    def invoke(self, *arguments):
+        """Run the CLI and keep its public streams, also after an interrupt."""
+        self.stdout, self.stderr = io.StringIO(), io.StringIO()
+        with (mock.patch('sys.argv', ['karyo-builder', *map(str, arguments)]),
+              redirect_stdout(self.stdout), redirect_stderr(self.stderr)):
+            return main()
+
+    def assert_failure(self, status, *lines):
+        self.assertEqual((status, self.stdout.getvalue(), self.stderr.getvalue()),
+                         (1, '', ''.join(line + '\n' for line in lines)))
+
+
+class NativeHostTest(PublicOutputTest):
+    BUILD = ('build', 'distribution.yaml', '--workspace', 'job', '--sdk-image', 'sdk', '--gnupg-home', 'keys',
+             '--work-root', 'work', '--output', 'images')
+    IMAGE = ('image', 'image.json', '--configuration', 'source', '--repository', 'signed',
+             '--repository-manifest-sha256', '0' * 64, '--work-root', 'work', '--output', 'images')
+
+    @contextmanager
+    def host(self, detection, container=False):
+        """Imitate a Debian 13 amd64 root host with one detection result."""
+        answers = {'dpkg': (0, 'amd64\n', ''), 'dpkg-query': (0, 'base-files=13\n', ''),
+                   'uname': (0, '6.12\n', ''), 'systemd-detect-virt': detection}
+
+        def run(arguments, **options):
+            answer = answers[arguments[0]]
+            if isinstance(answer, OSError):
+                raise answer
+            result = subprocess.CompletedProcess(arguments, *answer)
+            if options['check']:
+                result.check_returncode()
+            return result
+
+        with (mock.patch('sys.platform', 'linux'), mock.patch('os.geteuid', return_value=0),
+              mock.patch.object(Path, 'read_text', return_value='ID=debian\nVERSION_ID="13"\n'),
+              mock.patch.object(Path, 'exists', return_value=container),
+              mock.patch('shutil.which', return_value='/usr/bin/tool'),
+              mock.patch('subprocess.run', side_effect=run)):
+            yield
+
+    def test_bare_metal_is_an_unsuitable_host_not_a_failed_command(self):
+        for arguments in (self.BUILD, self.IMAGE):
+            with self.subTest(stage=arguments[0]), self.host((1, 'none\n', '')):
+                self.assert_failure(self.invoke(*arguments),
+                                    'karyo-builder: Run the image stage in a dedicated virtual machine')
+
+    def test_virtual_machine_is_accepted_only_outside_a_container(self):
+        with self.host((0, 'kvm\n', '')):
+            self.assertEqual(native_environment()['virtualization'], 'kvm')
+        with (self.host((0, 'kvm\n', ''), container=True),
+              self.assertRaisesRegex(ValueError, 'dedicated virtual machine')):
+            native_environment()
+
+    def test_failed_detection_is_not_reported_as_bare_metal(self):
+        detail = 'Failed to check for VM: private detail'
+        for detection, diagnostic in (((1, '', detail + '\n'), detail),
+                                      (FileNotFoundError(2, detail), '[Errno 2] ' + detail)):
+            with self.subTest(diagnostic=diagnostic), self.host(detection):
+                # The low-level command still shows its own diagnostic.
+                self.assert_failure(self.invoke(*self.IMAGE), 'karyo-builder: ' + diagnostic)
+                self.assert_failure(self.invoke(*self.BUILD),
+                                    'karyo-builder: Native host check could not complete; '
+                                    'verify dpkg and systemd-detect-virt in the Debian 13 VM')
+
+
+class StageFailureTest(PublicOutputTest):
+    FAILED = {
+        'repository': 'karyo-builder: Distribution repository stage failed; check Docker, the selected SDK image '
+                      'and any retained .failed-*/build.log',
+        'sign': 'karyo-builder: Distribution signing stage failed; check that the selected GnuPG context '
+                'has the configured key and can sign unattended',
+        'image': 'karyo-builder: Distribution image stage failed; check the selected output, work root '
+                 'and any retained .failed-*/build.log'}
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        private = str(self.root)
+        self.command_error = subprocess.CalledProcessError(2, ['tool', private, 'A' * 40], private, private)
+
+    def build(self, **stages):
+        """Run one build with offline doubles; None selects the real stage."""
+        root = Path(tempfile.mkdtemp(dir=self.root))
+        raw = encoded({'schema': 1, 'system': {'name': 'Example', 'version': '0.1.0', 'base': {
+                'repository': 'https://code.example.invalid/base.git', 'ref': 'main', 'recipe': 'image.json'}},
+            'users': [{'id': 'owner', 'account': {'installer': True}, 'workspaces': [{'id': 'primary', 'title': 'Primary'}]}],
+            'output': {'signing_key': 'A' * 40}})
+        write(root / 'distribution.yaml', raw)
+        (root / 'keys').mkdir()
+
+        def fetch(configuration, destination, **_):
+            write(destination / 'capture.json', b'{}')
+            return {'configuration_sha256': sha256_bytes(raw)}
+
+        def prepare(configuration, inputs, expected, destination, **_):
+            write(destination / 'build.json', encoded({'revision': 'b' * 40}))
+            write(destination / 'image.json', b'{}')
+            (destination / 'source.git').mkdir()
+
+        def complete(stage):
+            write(stage.output / 'result/manifest.json', encoded({'schema': 1, 'kind': 'apt-repository',
+                'status': 'success', 'signatures': 'absent', 'files': []}))
+
+        doubles = {'native': lambda: None, 'fetch': fetch, 'prepare': prepare, 'repository': complete,
+                   'sign': complete, 'image': lambda stage: None, **stages}
+        with mock.patch.object(distribution_build, 'build_distribution', partial(build_distribution, **doubles)):
+            return self.invoke('build', root / 'distribution.yaml', '--workspace', root / 'job', '--sdk-image', 'sdk',
+                               '--gnupg-home', root / 'keys', '--gpg', sys.executable,
+                               '--work-root', root / 'work', '--output', root / 'images')
+
+    def test_completed_build_prints_only_its_summary(self):
+        self.assertEqual(self.build(), 0)
+        self.assertEqual(json.loads(self.stdout.getvalue()),
+                         {'status': 'built', 'confidential': True, 'source_revision': 'b' * 40})
+        self.assertEqual(self.stderr.getvalue(), '')
+
+    def test_failed_commands_name_their_stage_without_private_details(self):
+        for stage, module in (('repository', 'repository'), ('sign', 'repository_sign')):
+            # The real stage stops at its first native command.
+            with (self.subTest(stage=stage, module=module),
+                  mock.patch(f'karyo_builder.{module}.command', side_effect=self.command_error)):
+                self.assert_failure(self.build(**{stage: None}), self.FAILED[stage])
+        private = str(self.root)
+        errors = (self.command_error, RuntimeError(private), FileNotFoundError(2, private, private),
+                  tarfile.ReadError(private))
+        for stage, line in self.FAILED.items():
+            for error in errors:
+                with self.subTest(stage=stage, error=type(error).__name__):
+                    self.assert_failure(self.build(**{stage: mock.Mock(side_effect=error)}), line)
+
+    def test_stage_diagnostics_cannot_publish_values_without_delimiters(self):
+        def noisy(stage):
+            print(self.root)
+            print('A' * 40, file=sys.stderr)
+            raise ValueError('unexpected package private-tool in ' + str(self.root))
+
+        for stage, line in self.FAILED.items():
+            with self.subTest(stage=stage):
+                self.assert_failure(self.build(**{stage: noisy}), line)
+
+    def test_image_failure_keeps_its_mount_warning_without_the_path(self):
+        notice = ('Image build failed; workspace and possible mounts retained below the selected work root '
+                  'for native review')
+        with (mock.patch('karyo_builder.image.native_environment', return_value={}),
+              mock.patch('karyo_builder.image.parse_image_recipe', return_value={'packages': []}),
+              mock.patch('karyo_builder.image.capture_repository') as capture):
+            capture.side_effect = self.command_error
+            self.assert_failure(self.build(image=None), notice, self.FAILED['image'])
+            capture.side_effect = KeyboardInterrupt
+            with self.assertRaises(KeyboardInterrupt):
+                self.build(image=None)
+            self.assertEqual(self.stderr.getvalue(), notice + '\n')
+        self.assertEqual(len(list(self.root.glob('*/work/karyo-image-*'))), 2)
+
+    def test_validation_text_is_kept_without_private_values(self):
+        for check, line in (
+                (lambda _: reconcile(['private-tool=1'], [], 'amd64'),
+                 'karyo-builder: Unsatisfied image package selectors'),
+                (lambda _: package_plan({'packages': ['private-tool=1', 'private-tool=2']}), self.FAILED['image']),
+                (lambda _: Path('private-file').relative_to('squashfs-root'), self.FAILED['image'])):
+            with self.subTest(line=line):
+                self.assert_failure(self.build(image=check), line)
+        with mock.patch('karyo_builder.repository_sign.command', return_value=''):
+            self.assert_failure(self.build(sign=None), 'karyo-builder: The requested public signing key is unavailable')
+
+    def test_capture_failure_keeps_the_existing_input_message(self):
+        self.assert_failure(self.build(fetch=mock.Mock(side_effect=OSError(str(self.root)))),
+                            'karyo-builder: distribution input or output is unavailable; check the selected local files')
 
 
 class PackageSourcesTest(unittest.TestCase):

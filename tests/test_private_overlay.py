@@ -100,14 +100,14 @@ class PrivateOverlayTest(unittest.TestCase):
                 tree[(Path('squashfs-root')/parent).as_posix()] = 'drwxr-xr-x'
         listing = '\n'.join(f'{mode} 0/0 4 2026-01-01 11:30 {path}' for path, mode in tree.items())
         with patch('karyo_builder.image_inputs.subprocess.check_output') as command:
-            command.return_value = listing
+            command.return_value = listing.encode()
             verify_media_access('filesystem.squashfs', repository)
             self.assertEqual(command.call_args.args[0][:3], ['unsquashfs', '-lln', 'filesystem.squashfs'])
             for bad in (listing.replace('0/0', '1/1', 1),
                         listing.replace('-rw-r--r--', '-rw-------', 1),
                         listing.replace('drwxr-xr-x', 'drwx------', 1),
                         listing.split('\n', 1)[1]):
-                command.return_value = bad
+                command.return_value = bad.encode()
                 with self.assertRaises(ValueError):
                     verify_media_access('filesystem.squashfs', repository)
 

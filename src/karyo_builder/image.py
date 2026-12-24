@@ -32,7 +32,14 @@ def native_environment():
         raise ValueError('The image build host must be amd64')
     # live-build mounts and chroots need a separate guest kernel, not a privileged
     # container on the workstation or its shared Docker kernel.
-    virtualization = command(['systemd-detect-virt', '--vm'])
+    try:
+        virtualization = command(['systemd-detect-virt', '--vm'])
+    except subprocess.CalledProcessError as error:
+        # Bare metal is the answer "none" with status 1. A failed detection has
+        # the same status without that answer, so it remains a command failure.
+        if error.returncode != 1 or (error.stdout or '').strip() != 'none':
+            raise
+        virtualization = ''
     if not virtualization or Path('/.dockerenv').exists():
         raise ValueError('Run the image stage in a dedicated virtual machine')
     for program in ('lb', 'debootstrap', 'xorriso', 'gpgv', 'chroot', 'mount', 'unsquashfs', 'dpkg-deb'):

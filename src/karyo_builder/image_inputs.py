@@ -11,9 +11,27 @@ def sha256(path):
     with path.open('rb') as stream:return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def tool_output(arguments, **options):
+    """Return a native tool's output; its diagnostics stay inside exceptions.
+
+    Children inherit descriptor 2 even while sys.stderr is redirected. An absent
+    tool stays FileNotFoundError and a nonzero exit stays CalledProcessError;
+    callers reject malformed output with ValueError.
+    """
+    try:
+        # Capture bytes so a warning in the tool's locale cannot break decoding.
+        output = subprocess.check_output(arguments, stderr=subprocess.PIPE, **options)
+    except subprocess.CalledProcessError as error:
+        # The CLI prints stderr or the command. Neither is safe to forward because
+        # even a single diagnostic may include arbitrary file names and arguments.
+        # The original failure remains available to callers via __context__.
+        raise subprocess.CalledProcessError(error.returncode, arguments[0]) from None
+    return output.decode('utf-8')
+
+
 def binary_identity(path):
-    text = subprocess.check_output(['dpkg-deb', '--show',
-        '--showformat=${Package}\t${Version}\t${Architecture}\n', str(path)], text=True)
+    text = tool_output(['dpkg-deb', '--show',
+        '--showformat=${Package}\t${Version}\t${Architecture}\n', str(path)])
     values = text.strip().split('\t')
     if len(values) != 3 or any(not value or '\n' in value for value in values):
         raise ValueError('Invalid native binary identity: ' + path.name)
@@ -42,9 +60,9 @@ def verify_media_access(filesystem, repository):
             required[parent] = 'drwxr-xr-x'
     # Listing the image itself includes parent permissions, even for the root.
     # Extracting and statting a copy could apply the caller's mask a second time.
-    listing = subprocess.check_output(
+    listing = tool_output(
         ['unsquashfs', '-lln', str(filesystem), str(source), str(key), str(archive)],
-        env={**os.environ, 'LC_ALL': 'C'}, text=True)
+        env={**os.environ, 'LC_ALL': 'C'})
     for line in listing.splitlines():
         fields = line.split(maxsplit=5)
         if len(fields) != 6:
@@ -58,7 +76,7 @@ def verify_media_access(filesystem, repository):
 
 
 def installed_identities(squashfs, provides=None):
-    raw = subprocess.check_output(['unsquashfs', '-cat', str(squashfs), 'var/lib/dpkg/status'], text=True)
+    raw = tool_output(['unsquashfs', '-cat', str(squashfs), 'var/lib/dpkg/status'])
     result = []
     names = set()
     for paragraph in raw.split('\n\n'):
