@@ -195,14 +195,15 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
     root = outside_git(destination)
     if root.is_relative_to(source) or source.is_relative_to(root):
         raise ValueError('Prepared and fetched inputs need separate directories')
-    root.mkdir(mode=0o700, parents=True)
     base = parse_image_recipe((source / 'base-image.json').read_bytes())
     base['packages'] = record['selected_packages']
     base['version'] = value['system']['version']
     base['archive_areas'] = list(dict.fromkeys([*base['archive_areas'],*value['system']['archive_areas']]))
     normalized = json.loads((source / 'configuration.json').read_bytes())
     base['foreign_architectures'] = normalized['system']['foreign_architectures']
+    # An invalid image plan, such as a disabled architecture, creates no destination.
     parse_image_recipe(encoded(base))
+    root.mkdir(mode=0o700, parents=True)
     write(root / 'image.json', encoded(base))
     # Keep DSC closures explicitly supplied beside local binaries. Validation by
     # the repository stage rejects missing or unrelated source archive members.

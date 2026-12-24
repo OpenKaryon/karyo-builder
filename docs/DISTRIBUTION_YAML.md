@@ -69,6 +69,12 @@ Generated ordinary image directories use mode 0755, while the composition plan
 and selected payload stay below a 0700 directory with 0600 files. This prevents
 live-build from making shared system directories inaccessible to desktop users.
 
+Keep the capture directory and build workspace outside the local package
+directory. A distribution must select a single version of each package across
+architectures. Enable i386 in the base recipe or in `system.foreign_architectures`
+before including i386 binaries. Builder checks the effective architecture list
+after reading the base and before contacting declared package repositories.
+
 Local `packages/` can contain DEBs and their complete DSC source closures. Supplied
 files become signed installation-media archive inputs in the later repository
 stage; Builder does not silently replace a base pin. Declared APT scopes capture

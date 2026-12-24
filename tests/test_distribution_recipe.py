@@ -83,6 +83,19 @@ class DistributionRecipeTest(unittest.TestCase):
         value=configuration();value['system']['command']='unsupported'
         with self.assertRaises(ValueError):parse_distribution(json.dumps(value).encode())
 
+    def test_architectures_of_one_package_share_an_exact_version(self):
+        def parse(native, foreign):
+            value = configuration()
+            value['packages'] = {'install': [native]}
+            value['users'][0]['workspaces'][0]['applications'] = [foreign]
+            return parse_distribution(json.dumps(value).encode())
+        for native in ('example-tool=1.0', 'example-tool:amd64=1.0'):
+            # The base recipe may enable i386, so its selection alone stays valid here.
+            for foreign in ('example-tool:i386', 'example-tool:i386=1.0'):
+                parse(native, foreign)
+            with self.subTest(native=native), self.assertRaisesRegex(ValueError, 'conflicting versions'):
+                parse(native, 'example-tool:i386=2.0')
+
     def test_secrets_and_handlers_require_declared_destinations(self):
         value=configuration();value['files']=[{'user':'owner','workspace':'research','target':'.config/example/settings.json',
             'value':{'secret':'service.settings','encoding':'json'}}]

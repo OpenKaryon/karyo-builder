@@ -13,6 +13,7 @@ from karyo_builder.distribution_inputs import encoded, sha256_bytes, write
 from karyo_builder.distribution_prepare import copy_inputs, export_seeds, prepare_distribution
 from karyo_builder.distribution_recipe import validate_distribution
 from karyo_builder.repository_recipe import capture_recipe
+from test_distribution_recipe import configuration
 
 
 class DistributionBuildTest(unittest.TestCase):
@@ -60,6 +61,34 @@ class DistributionBuildTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'wrong host'):
             build_distribution(SimpleNamespace(), native=native)
 
+    def test_invalid_placement_is_rejected_before_creating_the_workspace(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            recipe, existing = root / 'distribution.yaml', root / 'existing.iso'
+            recipe.write_bytes(encoded(dict(configuration(), output={'signing_key': 'A' * 40})))
+            existing.write_bytes(b'earlier result')
+            valid = dict(configuration=recipe, workspace=root / 'job', cache=None, base_checkout=None, secrets=None,
+                         gnupg_home=root / 'external-keys', work_root=root / 'native', output=root / 'results')
+
+            def build(fetch, change):
+                build_distribution(SimpleNamespace(**{**valid, **change}), fetch=fetch, native=lambda: None)
+
+            for change in (dict(output=root / 'native/results'), dict(work_root=root / 'results/native'),
+                           dict(workspace=root / 'results/job'), dict(workspace=root / 'native/job'),
+                           dict(output=existing), dict(work_root=existing / 'native'),
+                           dict(work_root=root / 'native work'), dict(workspace=root / 'job,1'),
+                           dict(workspace=root / 'external-keys/job'), dict(workspace=root / 'packages/job')):
+                with self.subTest(change=change):
+                    fetch = mock.Mock()
+                    with self.assertRaises(ValueError) as caught:
+                        build(fetch, change)
+                    self.assertNotIn(str(root), str(caught.exception))
+                    fetch.assert_not_called()
+                    self.assertEqual(set(root.iterdir()), {recipe, existing})
+            # Results may still be placed in the workspace, beside the prepared sources.
+            with self.assertRaisesRegex(RuntimeError, 'capture stage'):
+                build(mock.Mock(side_effect=RuntimeError('capture stage')), dict(output=root / 'job/results'))
+
 
 class PackageSourcesTest(unittest.TestCase):
     def setUp(self):
@@ -73,6 +102,34 @@ class PackageSourcesTest(unittest.TestCase):
         write(self.source / name, data)
         self.records.append({'file': name, 'sha256': sha256_bytes(data), 'bytes': len(data)})
 
+    def prepare(self, foreign, *selected):
+        """Compile the recorded inputs, optionally with additional selected packages."""
+        value = validate_distribution({'schema': 1, 'system': {'name': 'Example', 'version': '0.1.0',
+            'foreign_architectures': foreign,
+            'base': {'repository': 'https://code.example.invalid/base.git', 'ref': 'main', 'recipe': 'image.json'}},
+            'users': [{'id': 'owner', 'account': {'installer': True}, 'workspaces': [{'id': 'primary', 'title': 'Primary'}]}]})
+        write(self.source / 'configuration.json', encoded(value))
+        write(self.source / 'base-image.json', encoded({'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64',
+            'edition': 'standard', 'version': '0.1.0', 'configuration_directory': 'live', 'archive_areas': ['main'],
+            'packages': ['linux-image-amd64'], 'boot_arguments': 'boot=live',
+            'mirror': 'https://deb.example.invalid/debian/', 'security_mirror': 'https://deb.example.invalid/security/'}))
+        (self.source / 'source.git').mkdir()
+        record = {'packages': [{'package': 'karyo-linux-composition', 'version': '0.1.0-4', 'architecture': 'all'}],
+                  'selected_packages': ['karyo-linux-composition=0.1.0-4', 'linux-image-amd64', *selected],
+                  'archive_inputs': self.records, 'source': {'revision': 'b' * 40}}
+        prepared = self.root / 'prepared'
+        # Input verification needs native Git; the frozen record is synthetic.
+        with (mock.patch('os.geteuid', return_value=0),
+              mock.patch.object(distribution_prepare, 'verify_inputs', return_value=(value, record))):
+            prepare_distribution(self.root / 'distribution.yaml', self.source, 'a' * 64, prepared)
+        return prepared
+
+    def test_retained_capture_with_a_disabled_architecture_creates_no_destination(self):
+        # Captures retained from before the fetch check can still contain this selection.
+        with self.assertRaisesRegex(ValueError, 'explicitly enabled'):
+            self.prepare([], 'example-tool:i386')
+        self.assertEqual([path.name for path in self.root.iterdir()], ['inputs'])
+
     def test_snapshots_sharing_a_source_closure_prepare_one_repository(self):
         archive = b'synthetic source archive'
         control = ('Format: 3.0 (native)\nSource: example-tool\nVersion: 1.0\nChecksums-Sha256:\n '
@@ -83,24 +140,7 @@ class PackageSourcesTest(unittest.TestCase):
             self.add(pool + 'example-tool_1.0_' + architecture + '.deb', architecture.encode())
             self.add(pool + 'example-tool_1.0.dsc', control)
             self.add(pool + 'example-tool_1.0.tar.xz', archive)
-        value = validate_distribution({'schema': 1, 'system': {'name': 'Example', 'version': '0.1.0',
-            'foreign_architectures': ['i386'],
-            'base': {'repository': 'https://code.example.invalid/base.git', 'ref': 'main', 'recipe': 'image.json'}},
-            'users': [{'id': 'owner', 'account': {'installer': True}, 'workspaces': [{'id': 'primary', 'title': 'Primary'}]}]})
-        write(self.source / 'configuration.json', encoded(value))
-        write(self.source / 'base-image.json', encoded({'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64',
-            'edition': 'standard', 'version': '0.1.0', 'configuration_directory': 'live', 'archive_areas': ['main'],
-            'packages': ['linux-image-amd64'], 'boot_arguments': 'boot=live',
-            'mirror': 'https://deb.example.invalid/debian/', 'security_mirror': 'https://deb.example.invalid/security/'}))
-        (self.source / 'source.git').mkdir()
-        record = {'packages': [{'package': 'karyo-linux-composition', 'version': '0.1.0-4', 'architecture': 'all'}],
-                  'selected_packages': ['karyo-linux-composition=0.1.0-4', 'linux-image-amd64'],
-                  'archive_inputs': self.records, 'source': {'revision': 'b' * 40}}
-        prepared = self.root / 'prepared'
-        # Input verification needs native Git; the frozen record is synthetic.
-        with (mock.patch('os.geteuid', return_value=0),
-              mock.patch.object(distribution_prepare, 'verify_inputs', return_value=(value, record))):
-            prepare_distribution(self.root / 'distribution.yaml', self.source, 'a' * 64, prepared)
+        prepared = self.prepare(['i386'])
         repository, _ = capture_recipe(prepared / 'repository.json', self.root / 'captured')
         self.assertEqual(sorted(item['file'] for item in repository['inputs']), [
             'example-tool_1.0.dsc', 'example-tool_1.0.tar.xz', 'example-tool_1.0_amd64.deb',

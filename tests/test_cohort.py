@@ -1,8 +1,12 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+import json
+from pathlib import Path
 import shutil
+import tempfile
+from types import SimpleNamespace
 import unittest
 
-from karyo_builder.cohort import check_cohort
+from karyo_builder.cohort import check_cohort, check_release
 
 
 @unittest.skipUnless(shutil.which('dpkg'), 'Debian version comparison')
@@ -116,3 +120,31 @@ class CohortRelationsTest(unittest.TestCase):
         self.assertEqual(check_cohort(recipes, images, [repeated, record + 'a' * 64])['index_comparison'], 'matched')
         with self.assertRaisesRegex(ValueError, 'Conflicting release binaries.*karyo-tool'):
             check_cohort(recipes, images, [repeated, record + 'b' * 64])
+
+
+class ReleaseInputsTest(unittest.TestCase):
+    """The public package fixtures have no dependencies, so no native dpkg is needed."""
+
+    def test_an_unavailable_recipe_directory_is_never_skipped(self):
+        fixtures = Path(__file__).resolve().parent / 'fixtures'
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            image, empty, absent = root / 'image.json', root / 'empty', root / 'absent'
+            empty.mkdir()
+            image.write_text(json.dumps({
+                'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64', 'edition': 'standard',
+                'version': '0.1.0', 'configuration_directory': 'live', 'archive_areas': ['main'],
+                'packages': ['linux-image-amd64', 'karyo-builder-runtime-check=0.1.0-1'], 'boot_arguments': 'boot=live',
+                'mirror': 'https://deb.example.invalid/debian/',
+                'security_mirror': 'https://deb.example.invalid/security/'}))
+
+            def check(*folders):
+                return check_release(SimpleNamespace(recipes=folders, images=[image], indexes=[]))
+
+            self.assertEqual(check(fixtures, empty)['recipes'], 2)
+            for folders, position in (((fixtures, absent), 2), ((absent, fixtures), 1), ((fixtures, image), 2)):
+                with self.subTest(position=position, folder=folders[position - 1].name):
+                    with self.assertRaises(ValueError) as caught:
+                        check(*folders)
+                    self.assertEqual(str(caught.exception),
+                                     f'Package recipe directory {position} is missing or unreadable')

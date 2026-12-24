@@ -50,8 +50,8 @@ def protected_plan(value):
 
 
 def selections(value, base):
-    """One system package database, with a single exact version per architecture."""
-    chosen = {}
+    """One system package database, with a single exact version across architectures."""
+    chosen, pinned = {}, {}
     runtime = 'karyo-linux-composition'
     if protected_plan(value):
         runtime += '=0.1.0-4'
@@ -66,7 +66,7 @@ def selections(value, base):
         name, _, version = selector.partition('=')
         name = name.removesuffix(':amd64')
         previous = chosen.get(name)
-        if previous and version and previous != version:
+        if version and pinned.setdefault(name.partition(':')[0], version) != version:
             raise ValueError('Distribution package version conflicts with the selected base')
         chosen[name] = version or previous or ''
     return chosen
@@ -136,14 +136,31 @@ def catalog_for(value, root):
     return Catalog.load(path)
 
 
-def capture_local(configuration, value, root):
+def local_directory(configuration, value):
+    """Check the optional package directory and every snapshot declared below it."""
     directory = Path(configuration).absolute().parent / value['packages']['directory']
-    if not directory.exists():
-        if value['packages']['snapshots']:
-            raise ValueError('Declared package snapshots are unavailable')
-        return []
-    if directory.is_symlink() or not directory.is_dir():
+    # Only an absent directory means no local packages, not a dangling link.
+    if directory.is_symlink() or directory.exists() and not directory.is_dir():
         raise ValueError('Local packages require an ordinary directory')
+    if any(not (directory / item['directory'] / 'manifest.json').is_file()
+           for item in value['packages']['snapshots']):
+        raise ValueError('Declared package snapshots are unavailable')
+    return directory
+
+
+def capture_root(configuration, value, destination):
+    """Check local inputs and placement before any network or destination change."""
+    root = outside_git(destination)
+    # Otherwise the capture would find its own output among the package inputs.
+    if root.is_relative_to(local_directory(configuration, value).resolve()):
+        raise ValueError('Generated distribution inputs must remain outside the local package directory')
+    return root
+
+
+def capture_local(configuration, value, root):
+    directory = local_directory(configuration, value)
+    if not directory.exists():
+        return []
     target = root / 'local-packages'
     target.mkdir()
     records = []
@@ -199,16 +216,33 @@ def deferred_packages(selected, packages):
             if name not in captured]
 
 
+def reject_disabled(value, architectures):
+    if 'i386' in architectures and 'i386' not in value['system']['foreign_architectures']:
+        raise ValueError('Packages for i386 require i386 in system.foreign_architectures or the base recipe')
+
+
+def check_pins(selected, items):
+    """The repository will include all captured binaries, even those not installed."""
+    pins = {name.partition(':')[0]: version for name, version in selected.items() if version}
+    for item in items:
+        version = pins.get(item['package'])
+        if version and version != item['version']:
+            raise ValueError('Captured package does not match the selected exact version')
+
+
 def reject_ambiguous(root, items):
-    """Report all duplicates before a name-keyed mapping can hide one."""
-    grouped = {}
+    """Report duplicates and mixed architecture versions before a name-keyed mapping can hide one."""
+    grouped, versions = {}, {}
     for item in items:
         grouped.setdefault(package_key(item), []).append({'file': item['file'], 'version': item['version']})
+        versions.setdefault(item['package'], set()).add(item['version'])
+    # The repository stage accepts only one version for all architectures of a package.
     conflicts = [{'package': key, 'inputs': sorted(rows, key=lambda row: (row['version'], row['file']))}
-                 for key, rows in sorted(grouped.items()) if len(rows) > 1]
+                 for key, rows in sorted(grouped.items())
+                 if len(rows) > 1 or len(versions[key.removesuffix(':i386')]) > 1]
     if conflicts:
         write(root / 'conflicting-inputs.json', encoded({'schema': 1, 'conflicts': conflicts}))
-        raise ValueError('Select one version of each enabled package architecture; '
+        raise ValueError('Select one version of each package across enabled architectures; '
                          'inspect the retained conflicting-inputs.json')
 
 
@@ -220,12 +254,11 @@ def freeze_packages(root, value, selected):
     enabled = {'all', 'amd64', *value['system']['foreign_architectures']}
     items = [dict(package_identity(path), file=path.relative_to(root).as_posix()) for path in paths]
     reject_ambiguous(root, items)
+    check_pins(selected, items)
     for path, item in zip(paths, items):
         key = package_key(item)
         if item['architecture'] not in enabled:
             raise ValueError('Select one version of each enabled package architecture')
-        if key in selected and selected[key] and selected[key] != item['version']:
-            raise ValueError('Captured package does not match the selected exact version')
         if key in selected or not path.is_relative_to(root / 'local-archives'):
             selected[key] = item['version']
         result.append(dict(item, sha256=sha256(path), bytes=path.stat().st_size))
@@ -237,15 +270,18 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
     if os.name != 'posix' or os.geteuid() != 0:
         raise ValueError('Distribution fetch requires root in the separate Linux build environment')
     value, raw = load_distribution(configuration)
-    root = outside_git(destination)
+    root = capture_root(configuration, value, destination)
     root.mkdir(mode=0o700, parents=True)
     base, source = freeze_base(value, root, checkout)
     selected = selections(value, base)
     # Base architecture declarations remain mandatory for its own packages.
     value['system']['foreign_architectures'] = list(dict.fromkeys(
         [*base.get('foreign_architectures', []), *value['system']['foreign_architectures']]))
+    # Validation cannot reject these selections because the base may enable i386.
+    reject_disabled(value, [name.partition(':')[2] for name in selected])
     local = capture_local(configuration, value, root)
     binaries = [item for item in local if 'package' in item]
+    reject_disabled(value, [item['architecture'] for item in binaries])
     reject_ambiguous(root, binaries)
     available = {package_key(item): item['version'] for item in binaries}
     missing = []
@@ -259,6 +295,7 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
     if missing:
         write(root / 'missing-inputs.json', encoded({'schema': 1, 'required_local': missing}))
         raise ValueError('Required local package inputs are missing; inspect the retained missing-inputs.json')
+    check_pins(selected, binaries)
     catalog = catalog_for(value, root)
     if catalog:
         managed = {name for row in catalog.value['repositories'] for name in row['packages']}

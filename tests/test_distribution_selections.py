@@ -6,7 +6,7 @@ import unittest
 from unittest import mock
 
 from karyo_builder import distribution_inputs
-from karyo_builder.distribution_inputs import encoded, fetch_distribution, freeze_packages, selections
+from karyo_builder.distribution_inputs import encoded, fetch_distribution, freeze_packages, selections, write
 from karyo_builder.distribution_recipe import validate_distribution
 from test_distribution_recipe import configuration
 
@@ -42,11 +42,12 @@ class EncryptionSelectionsTest(unittest.TestCase):
 class AmbiguousPackagesTest(unittest.TestCase):
     def test_conflicting_selectors_fail_in_either_order(self):
         for base, install in (('1.0', '2.0'), ('2.0', '1.0')):
-            with self.subTest(base=base):
-                value = configuration()
-                value['packages'] = {'install': ['example-tool=' + install]}
-                with self.assertRaisesRegex(ValueError, 'version conflicts'):
-                    selections(validate_distribution(value), {'packages': ['example-tool=' + base]})
+            for name in ('example-tool', 'example-tool:i386'):
+                with self.subTest(base=base, name=name):
+                    value = configuration()
+                    value['packages'] = {'install': [name + '=' + install]}
+                    with self.assertRaisesRegex(ValueError, 'version conflicts'):
+                        selections(validate_distribution(value), {'packages': ['example-tool=' + base]})
 
     def test_local_versions_are_diagnosed_independently_of_capture_order(self):
         value = configuration()
@@ -123,6 +124,10 @@ class AmbiguousPackagesTest(unittest.TestCase):
                 self.freeze({'local-packages/a.deb': (local, 'amd64'), 'apt/packages/b.deb': (remote, 'all')},
                             {'example-tool': '2.0'})
 
+    def test_vendor_and_local_architectures_share_one_version(self):
+        with self.assertRaisesRegex(ValueError, 'conflicting-inputs.json'):
+            self.freeze({'local-packages/a.deb': ('1.0', 'i386'), 'apt/packages/b.deb': ('2.0', 'amd64')}, {})
+
     def test_single_package_checks_are_preserved(self):
         selected = {'example-tool': ''}
         row, = self.freeze({'local-packages/a.deb': ('2.0', 'amd64')}, selected)
@@ -132,6 +137,116 @@ class AmbiguousPackagesTest(unittest.TestCase):
             self.freeze({'local-packages/a.deb': ('1.0', 'amd64')}, {'example-tool': '2.0'})
         with self.assertRaisesRegex(ValueError, 'enabled package architecture'):
             self.freeze({'local-packages/a.deb': ('1.0', 'i386')}, {})
+
+
+class VendorStage(Exception):
+    """The first contact with a declared repository."""
+
+
+class EarlyCaptureTest(unittest.TestCase):
+    """The base, local copies and repositories are synthetic; only their order matters."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.configuration = self.root / 'distribution.yaml'
+        self.packages = self.root / 'packages'
+
+    def binary(self, version, architecture):
+        return {'package': 'example-tool', 'version': version, 'architecture': architecture,
+                'file': f'local-packages/example-tool_{version}_{architecture}.deb'}
+
+    def attempt(self, value, output, *, base=(), local=()):
+        """Return the failure and whether the base, local and vendor stages were reached."""
+        self.configuration.write_bytes(encoded(value))
+        with (mock.patch('os.geteuid', return_value=0),
+              mock.patch.object(distribution_inputs, 'freeze_base',
+                                return_value=({'packages': [], **dict(base)}, {})) as source,
+              mock.patch.object(distribution_inputs, 'capture_local', return_value=list(local)) as copies,
+              mock.patch.object(distribution_inputs, 'catalog_for', side_effect=VendorStage) as vendor,
+              self.assertRaises((ValueError, VendorStage)) as caught):
+            fetch_distribution(self.configuration, output)
+        self.assertNotIn(str(self.root), str(caught.exception))
+        return caught.exception, [stage.called for stage in (source, copies, vendor)]
+
+    def test_disabled_i386_stops_before_local_copies_and_repositories(self):
+        selector = 'example-tool:i386'
+        for name, packages, applications in (('install', {'install': [selector]}, []),
+                                             ('required', {'require_local': [selector]}, []),
+                                             ('application', {}, [selector])):
+            value = configuration()
+            value['packages'] = packages
+            value['users'][0]['workspaces'][0]['applications'] = applications
+            with self.subTest(source=name):
+                error, reached = self.attempt(value, self.root / name)
+                self.assertRegex(str(error), 'require i386 in system.foreign_architectures')
+                self.assertEqual(reached, [True, False, False])
+                # The same recipe is valid with a base that enables the architecture.
+                error, _ = self.attempt(value, self.root / (name + '-enabled'), local=[self.binary('1.0', 'i386')],
+                                        base={'foreign_architectures': ['i386']})
+                self.assertIsInstance(error, VendorStage)
+        error, reached = self.attempt(configuration(), self.root / 'unselected', local=[self.binary('1.0', 'i386')])
+        self.assertRegex(str(error), 'require i386 in system.foreign_architectures')
+        self.assertEqual(reached, [True, True, False])
+
+    def test_mixed_architecture_versions_stop_before_repositories(self):
+        value = configuration()
+        value['system']['foreign_architectures'] = ['i386']
+        output = self.root / 'mixed'
+        error, reached = self.attempt(value, output, local=[self.binary('2.0', 'i386'), self.binary('1.0', 'amd64')])
+        self.assertIn('conflicting-inputs.json', str(error))
+        self.assertEqual(reached, [True, True, False])
+        conflicts = json.loads((output / 'conflicting-inputs.json').read_bytes())['conflicts']
+        self.assertEqual([(row['package'], [item['version'] for item in row['inputs']]) for row in conflicts],
+                         [('example-tool', ['1.0']), ('example-tool:i386', ['2.0'])])
+        error, _ = self.attempt(value, self.root / 'matching',
+                                local=[self.binary('1.0', 'i386'), self.binary('1.0', 'amd64')])
+        self.assertIsInstance(error, VendorStage)
+
+    def test_local_pin_conflict_stops_before_repository_access(self):
+        value = configuration()
+        value['system']['foreign_architectures'] = ['i386']
+        value['packages'] = {'install': ['example-tool=1.0']}
+        for architecture in ('amd64', 'i386'):
+            with self.subTest(architecture=architecture):
+                error, reached = self.attempt(value, self.root / architecture,
+                                              local=[self.binary('2.0', architecture)])
+                self.assertIn('selected exact version', str(error))
+                self.assertEqual(reached, [True, True, False])
+
+    def test_output_inside_the_package_directory_changes_nothing(self):
+        for existing in (False, True):
+            if existing:
+                self.packages.mkdir()
+            for output in (self.packages, self.packages / 'inputs'):
+                with self.subTest(existing=existing, output=output.name):
+                    error, reached = self.attempt(configuration(), output)
+                    self.assertRegex(str(error), 'outside the local package directory')
+                    self.assertEqual(reached, [False] * 3)
+                    self.assertEqual(self.packages.exists(), existing)
+                    self.assertFalse((self.packages / 'inputs').exists())
+
+    def test_unavailable_local_inputs_are_reported_before_the_base_is_captured(self):
+        value, output = configuration(), self.root / 'inputs'
+        self.packages.symlink_to(self.root / 'absent')
+        error, reached = self.attempt(value, output)
+        self.assertRegex(str(error), 'ordinary directory')
+        self.assertEqual(reached, [False] * 3)
+        self.packages.unlink()
+        # An absent directory is still the documented way to have no local packages.
+        optional = distribution_inputs.capture_local(self.configuration, validate_distribution(value), output)
+        self.assertEqual(optional, [])
+        value['packages'] = {'snapshots': [{'directory': name, 'manifest_sha256': '0' * 64}
+                                           for name in ('first', 'second')]}
+        write(self.packages / 'first/manifest.json', b'{}')
+        error, reached = self.attempt(value, output)
+        self.assertRegex(str(error), 'snapshots are unavailable')
+        self.assertEqual(reached, [False] * 3)
+        self.assertFalse(output.exists())
+        write(self.packages / 'second/manifest.json', b'{}')
+        error, _ = self.attempt(value, output)
+        self.assertIsInstance(error, VendorStage)
 
 
 if __name__ == '__main__':

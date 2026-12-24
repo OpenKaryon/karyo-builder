@@ -357,7 +357,8 @@ def validate_distribution(data):
     requested.extend(item for user in users for workspace in user['workspaces'] for item in workspace['applications'])
     for selector in requested:
         name, separator, version = selector.partition('=')
-        name = name.removesuffix(':amd64')
+        # Architectures of one package can only coexist at the same version.
+        name = name.partition(':')[0]
         previous = selections.get(name)
         if separator and previous and previous != version:
             raise ValueError('Workspaces share one package database and cannot select conflicting versions')

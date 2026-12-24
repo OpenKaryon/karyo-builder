@@ -3,11 +3,34 @@
 from contextlib import redirect_stdout
 import io
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
-from .distribution_inputs import fetch_distribution, outside_git, sha256, sha256_bytes
+from .distribution_inputs import capture_root, fetch_distribution, sha256, sha256_bytes
 from .distribution_prepare import prepare_distribution
 from .distribution_recipe import load_distribution
+
+
+def check_placement(args, workspace):
+    """Apply the path rules of later stages before any of them leaves partial results."""
+    output, work_root, keys = (Path(path).resolve() for path in (args.output, args.work_root, args.gnupg_home))
+    source = workspace / 'prepared/source.git'
+
+    def overlap(first, second):
+        return first.is_relative_to(second) or second.is_relative_to(first)
+
+    if overlap(output, work_root) or overlap(output, source) or overlap(work_root, source):
+        raise ValueError('Image output, native work root and prepared sources must be separate')
+    if overlap(keys, workspace):
+        raise ValueError('Signing key storage and the build workspace must remain separate')
+    for path in (output, work_root):
+        # Missing parents are created later, so the closest existing one decides.
+        if not next(parent for parent in (path, *path.parents) if parent.exists()).is_dir():
+            raise ValueError('Image output and native work root must be directories')
+    if any(character.isspace() for character in str(work_root)):
+        raise ValueError('Native live-build requires a work root without whitespace')
+    if ',' in str(workspace):
+        raise ValueError('The repository stage cannot bind a build workspace path containing a comma')
 
 
 def stage(output, invoke):
@@ -30,7 +53,8 @@ def build_distribution(args, *, fetch=fetch_distribution, prepare=prepare_distri
     fingerprint = value['output'].get('signing_key')
     if not fingerprint:
         raise ValueError('Distribution build requires an explicit public signing fingerprint')
-    workspace = outside_git(args.workspace)
+    workspace = capture_root(args.configuration, value, args.workspace)
+    check_placement(args, workspace)
     workspace.mkdir(mode=0o700, parents=True)
     fetched = workspace / 'inputs'
     captured = fetch(args.configuration, fetched, cache=args.cache, checkout=args.base_checkout)

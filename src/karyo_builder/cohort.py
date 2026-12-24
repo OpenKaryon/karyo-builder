@@ -108,8 +108,20 @@ def check_cohort(recipes, images, indexes=()):
             'index_comparison': 'matched' if indexes else 'not-run'}
 
 
+def recipe_files(folders):
+    """List every selected directory; Path.glob would silently skip an absent one."""
+    paths = []
+    for position, folder in enumerate(folders, 1):
+        try:
+            entries = sorted(Path(folder).iterdir())
+        except OSError:
+            # Report the option's position because its path may be private.
+            raise ValueError(f'Package recipe directory {position} is missing or unreadable') from None
+        paths.extend(path for path in entries if path.match('*.json'))
+    return paths
+
+
 def check_release(args):
-    paths = [path for folder in args.recipes for path in sorted(Path(folder).glob('*.json'))]
-    return check_cohort([load_recipe(p) for p in paths],
+    return check_cohort([load_recipe(p) for p in recipe_files(args.recipes)],
                         [parse_image_recipe(Path(p).read_bytes()) for p in args.images],
                         [Path(p).read_text(encoding='utf-8') for p in args.indexes])
