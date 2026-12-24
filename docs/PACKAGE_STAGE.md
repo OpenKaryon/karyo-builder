@@ -24,8 +24,11 @@ another repository. Later, `--revision v0.1.0` or `source.revision` can select
 a release tag. Each build records the requested reference and its resolved
 commit SHA in the manifest. HEAD means the checked-out Git state, with
 working-tree edits excluded from the export.
-The initial exporter rejects submodules until a complete pinned-input contract
-for them is implemented. Git archive data is extracted with Python's data filter.
+Both package stages honor committed attributes and ignore checkout-local
+attributes and conversion filters. The exporter rejects submodules and Git LFS
+pointers because their contents require separate inputs. All objects for the
+selected revision must be available locally. Git archive data is extracted
+with Python's data filter.
 
 Only the declared JSON fields are accepted; the package metadata also supports
 the explicit optional maintainer_scripts mapping described below. The package section

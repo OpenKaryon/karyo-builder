@@ -16,10 +16,13 @@ import uuid
 
 from . import __version__
 from .recipe import parse_recipe
+from .source_snapshot import environment as git_environment
+
+LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 
 
 def command(args, **kwargs):
-    return subprocess.run(args, check=True, capture_output=True, text=True, **kwargs).stdout.strip()
+    return subprocess.run(args, check=True, capture_output=True, text=True, **kwargs).stdout.rstrip("\n")
 
 
 def sha256(path):
@@ -110,6 +113,14 @@ class PackageInput:
     revision: str
 
 
+def checkout_environment():
+    # Keep settings such as safe.directory while removing inherited paths
+    # that could redirect revision lookup to a different checkout.
+    return {key: value for key, value in os.environ.items() if key not in (
+        "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_OBJECT_DIRECTORY",
+        "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
+
+
 def resolve_inputs(paths, source_override=None, revision_override=None):
     """Capture recipes and resolve each source reference once before building."""
     for option, value in (("--source", source_override), ("--revision", revision_override)):
@@ -135,7 +146,7 @@ def resolve_inputs(paths, source_override=None, revision_override=None):
         key = (source, reference)
         if key not in revisions:
             revisions[key] = command(["git", "-C", str(source), "rev-parse", "--verify",
-                                      "--end-of-options", f"{reference}^{{commit}}"])
+                                      "--end-of-options", f"{reference}^{{commit}}"], env=checkout_environment())
         revision = revisions[key]
         if inputs and revision != inputs[0].revision:
             raise ValueError("A package set needs one resolved source commit")
@@ -145,13 +156,49 @@ def resolve_inputs(paths, source_override=None, revision_override=None):
     return inputs
 
 
+def isolated_git(directory, objects, revision):
+    """Prepare Git to read a checkout's objects through an empty repository.
+
+    Git archive always applies info/attributes and conversion settings of its
+    own repository. In an empty one, only attributes committed in the selected
+    revision can affect the export.
+    """
+    environment = {**git_environment(), "GIT_ATTR_NOSYSTEM": "1"}
+    command(["git", "init", "--quiet", "--bare", "--template=",
+             "--object-format=" + ("sha256" if len(revision) == 64 else "sha1"), str(directory)], env=environment)
+    environment["GIT_OBJECT_DIRECTORY"] = objects
+    return ["git", "--literal-pathspecs", "-c", "core.attributesFile=" + os.devnull,
+            "--git-dir=" + str(directory)], environment
+
+
+def export_source(source, revision, temporary):
+    """Archive one commit without attributes or settings local to its checkout."""
+    def locate(*arguments):
+        return command(["git", "-C", str(source), "rev-parse", *arguments], env=checkout_environment())
+
+    objects = locate("--path-format=absolute", "--git-path", "objects")
+    git, environment = isolated_git(temporary / "isolated.git", objects, revision)
+    # Git archive exports the directory it runs in. Repeat the position of the
+    # source inside its repository, so that a subdirectory remains the root.
+    worktree = temporary / "worktree"
+    directory = worktree / locate("--show-prefix")
+    directory.mkdir(parents=True)
+    archive = temporary / "source.tar"
+    command([*git, "--work-tree=" + str(worktree), "-C", str(directory), "archive", "--format=tar",
+             f"--output={archive}", revision], env=environment)
+    return archive
+
+
 def package(args):
     batch = args.stage == "package-set"
     paths = args.recipe if batch else [args.recipe]
     inputs = resolve_inputs(paths, args.source, args.revision)
     source, revision = inputs[0].source, inputs[0].revision
-    source_time = int(command(["git", "-C", str(source), "show", "-s", "--format=%ct", revision]))
-    tree = command(["git", "-C", str(source), "ls-tree", "-r", revision])
+    # Inspect the same objects as the isolated export, which has no local replacements.
+    git = ["git", "--no-replace-objects", "-C", str(source)]
+    selected = checkout_environment()
+    source_time = int(command([*git, "show", "-s", "--format=%ct", revision], env=selected))
+    tree = command([*git, "ls-tree", "-r", revision], env=selected)
     if any(line.startswith("160000 ") for line in tree.splitlines()):
         raise ValueError("Submodule source export is not supported by package stage 1")
     image = json.loads(command(["docker", "image", "inspect", args.image]))[0]
@@ -168,12 +215,14 @@ def package(args):
     try:
         with tempfile.TemporaryDirectory(prefix="karyo-source-") as temporary:
             temporary = Path(temporary)
-            archive = temporary / "source.tar"
-            command(["git", "-C", str(source), "archive", "--format=tar",
-                     f"--output={archive}", revision])
+            archive = export_source(source, revision, temporary)
             exported = temporary / "source"
             exported.mkdir()
             with tarfile.open(archive) as tar:
+                # Locally configured filters do not run, so pointers would be built as content.
+                if any(member.isfile() and tar.extractfile(member).read(len(LFS_POINTER)) == LFS_POINTER
+                       for member in tar.getmembers()):
+                    raise ValueError("Git LFS source export is not supported by package stage 1")
                 tar.extractall(exported, filter="data")
             input_dir = temporary / "input"
             input_dir.mkdir()

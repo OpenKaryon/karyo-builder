@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 from karyo_builder.recipe import load_recipe
 from karyo_builder.cli import main
+from karyo_builder.source_snapshot import environment
 
 
 class PackageRecipeTest(unittest.TestCase):
@@ -104,10 +105,10 @@ class CommandArgumentsTest(unittest.TestCase):
             result = main_with_args([str(arg) for arg in args])
         return result, stdout.getvalue(), stderr.getvalue()
 
-    def fake_command(self, args):
+    def fake_command(self, args, **options):
         if args[0] == "docker":
             return json.dumps([{"Os": "linux", "Architecture": "amd64", "Id": "sha256:" + "0" * 64}])
-        operation = args[3]
+        operation = next((arg for arg in args if arg in ("rev-parse", "show", "archive")), "")
         if operation == "archive":
             archive = next(arg.removeprefix("--output=") for arg in args if arg.startswith("--output="))
             with tarfile.open(archive, "w") as tar:
@@ -295,6 +296,105 @@ class CommandArgumentsTest(unittest.TestCase):
         self.assertEqual(result, 1)
         self.assertEqual(stdout, "")
         self.assertIn("input or output is unavailable", stderr)
+
+
+class SourceExportTest(unittest.TestCase):
+    """Package commits of a real Git repository, with a stand-in for Docker only."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.source = self.root / "source"
+        for folder in (self.source, self.source / "component"):
+            folder.mkdir()
+            (folder / ".gitattributes").write_bytes(b"skip.cpp export-ignore\n")
+            for name in ("keep.cpp", "skip.cpp"):
+                (folder / name).write_bytes(b"first\nsecond\n")
+        self.git("init", "-q", "--template=")
+        self.commit()
+
+    def git(self, *args, **variables):
+        return subprocess.run(["git", "-C", str(self.source), "-c", "user.name=Fixture",
+                               "-c", "user.email=fixture@example.test", *args], check=True,
+                              capture_output=True, text=True, env={**environment(), **variables}).stdout.strip()
+
+    def commit(self):
+        self.git("add", ".")
+        self.git("commit", "-q", "-m", "Synthetic source", GIT_COMMITTER_DATE="1000000000 +0000")
+
+    def build(self, stage, folder):
+        """Return the status, stderr, files given to the container and recorded source."""
+        recipe = Path(__file__).resolve().parent / "fixtures/runtime.json"
+        name = json.loads(recipe.read_text(encoding="utf-8"))["package"]["name"]
+        output = Path(tempfile.mkdtemp(dir=self.root))
+        run, files, stderr = subprocess.run, {}, io.StringIO()
+
+        def native(invocation, **options):
+            if invocation[0] == "git":
+                return run(invocation, **options)
+            if invocation[1] == "image":
+                return subprocess.CompletedProcess(invocation, 0, json.dumps([
+                    {"Os": "linux", "Architecture": "amd64", "Id": "sha256:" + "0" * 64}]))
+            shared = mounts(invocation)
+            files.update((path.relative_to(shared["/source"]).as_posix(), path.read_bytes())
+                         for path in shared["/source"].rglob("*") if path.is_file())
+            exchange = shared["/output"]
+            package = exchange if stage == "package" else exchange / name
+            for leaf in ("environment.json", "distribution.json", "validation.json"):
+                (exchange / leaf).write_text("{}")
+            for leaf in (name + "_0.1.0-1_amd64.deb", "dependencies.json", "maintainer-scripts.json"):
+                (package / leaf).write_text("{}")
+            return subprocess.CompletedProcess(invocation, 0)
+
+        with patch("karyo_builder.cli.subprocess.run", side_effect=native), \
+                redirect_stdout(io.StringIO()), redirect_stderr(stderr):
+            status = main_with_args([stage, str(recipe), "--source", str(self.source / folder),
+                                     "--output", str(output)])
+        retained, = output.iterdir()
+        manifest = retained / "manifest.json"
+        record = json.loads(manifest.read_text(encoding="utf-8"))["source"] if manifest.is_file() else None
+        return status, stderr.getvalue(), files, record
+
+    def test_only_committed_attributes_select_and_convert_sources(self):
+        exports = {".": {".gitattributes", "keep.cpp", "component/.gitattributes", "component/keep.cpp"},
+                   "component": {".gitattributes", "keep.cpp"}}
+        cases = [(stage, folder) for stage in ("package", "package-set") for folder in exports]
+        clean = {case: self.build(*case) for case in cases}
+        (self.source / ".git/info").mkdir(exist_ok=True)
+        (self.source / ".git/info/attributes").write_text("keep.cpp export-ignore\nskip.cpp -export-ignore\n")
+        (self.source / ".gitattributes").write_text("*.cpp export-ignore\n")
+        self.git("config", "core.autocrlf", "true")
+        self.git("config", "tar.umask", "0077")
+        self.git("replace", "HEAD", self.git("commit-tree", "-m", "Replacement", "HEAD:component"))
+        for stage, folder in cases:
+            with self.subTest(stage=stage, folder=folder):
+                status, stderr, files, record = result = self.build(stage, folder)
+                self.assertEqual((status, stderr), (0, ""))
+                self.assertEqual(set(files), exports[folder])
+                self.assertEqual(files["keep.cpp"], b"first\nsecond\n")
+                self.assertEqual(record["source_date_epoch"], 1000000000)
+                self.assertEqual(result, clean[stage, folder])
+
+    def test_inherited_paths_cannot_redirect_a_subdirectory_source(self):
+        (self.source / "component").rename(self.source / " component")
+        self.commit()
+        with patch.dict(os.environ, GIT_DIR=str(self.root / "other"), GIT_WORK_TREE=str(self.root)):
+            for stage in ("package", "package-set"):
+                with self.subTest(stage=stage):
+                    status, stderr, files, _ = self.build(stage, " component")
+                    self.assertEqual((status, stderr), (0, ""))
+                    self.assertEqual(set(files), {".gitattributes", "keep.cpp"})
+
+    def test_lfs_pointer_is_not_packaged_as_file_content(self):
+        (self.source / "keep.cpp").write_text(
+            "version https://git-lfs.github.com/spec/v1\noid sha256:" + "0" * 64 + "\nsize 1\n")
+        self.commit()
+        for stage in ("package", "package-set"):
+            with self.subTest(stage=stage):
+                status, stderr, files, record = self.build(stage, ".")
+                self.assertEqual((status, files, record), (1, {}, None))
+                self.assertIn("Git LFS", stderr)
 
 
 def main_with_args(args):

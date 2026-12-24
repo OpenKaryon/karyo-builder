@@ -12,7 +12,7 @@ import tempfile
 import uuid
 
 from . import __version__
-from .cli import command, sha256
+from .cli import LFS_POINTER, checkout_environment, command, isolated_git, sha256
 from .image_recipe import image_filename, parse_image_recipe
 from .architectures import foreign_architectures
 from .image_inputs import resolved_inputs, verify_media_access
@@ -20,9 +20,6 @@ from .image_packages import package_plan, reconcile
 from .image_size import image_size_report
 from .repository import file_inventory
 from .private_overlay import capture_private_overlay, merge_private_overlay, protect_private_artifacts
-from .source_snapshot import environment as git_environment
-
-LFS_POINTER = b'version https://git-lfs.github.com/spec/'
 
 
 def native_environment():
@@ -99,11 +96,7 @@ def install_media_archive(include, repository, component):
 
 def capture_configuration(source, reference, directory, destination):
     source = Path(source).resolve(strict=True)
-    # An inherited GIT_DIR must not redirect the selected checkout. Other
-    # settings stay: safe.directory may be required to read its metadata.
-    selected = {key: value for key, value in os.environ.items() if key not in (
-        'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
-        'GIT_ALTERNATE_OBJECT_DIRECTORIES')}
+    selected = checkout_environment()
 
     def locate(*arguments):
         return command(['git', '-C', str(source), 'rev-parse', *arguments], env=selected)
@@ -113,15 +106,8 @@ def capture_configuration(source, reference, directory, destination):
     # The selected source may itself be a subdirectory of its repository.
     selection = locate('--show-prefix') + directory
     archive = destination.absolute().parent / 'configuration.tar'
-    # Git archive always applies info/attributes and conversion settings of its
-    # own repository. Read the objects through an empty one, so that only
-    # attributes committed in the selected revision can affect the export.
     with tempfile.TemporaryDirectory(prefix='.configuration-git-', dir=archive.parent) as isolated:
-        environment = {**git_environment(), 'GIT_ATTR_NOSYSTEM': '1'}
-        command(['git', 'init', '--quiet', '--bare', '--template=',
-                 '--object-format=' + ('sha256' if len(revision) == 64 else 'sha1'), isolated], env=environment)
-        environment['GIT_OBJECT_DIRECTORY'] = objects
-        git = ['git', '--literal-pathspecs', '-c', 'core.attributesFile=' + os.devnull, '--git-dir=' + isolated]
+        git, environment = isolated_git(isolated, objects, revision)
         # Git archive would silently export a submodule as an empty directory.
         entries = command([*git, 'ls-tree', '-r', revision, '--', selection], env=environment)
         if any(line.startswith('160000 ') for line in entries.splitlines()):
