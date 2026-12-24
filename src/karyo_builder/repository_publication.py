@@ -14,7 +14,7 @@ from urllib.parse import urlsplit
 import uuid
 
 from . import __version__
-from .cli import command, sha256
+from .cli import command, discard_success, sha256
 from .image import capture_repository
 from .repository import file_inventory
 
@@ -220,6 +220,11 @@ def prepare_publication(args):
         total = sum(row['bytes'] for row in inventory)
         if total > args.max_bytes:
             raise ValueError('Static site exceeds its selected byte budget; move large inputs to their own release source')
+        # Web servers and APT read copies of these two trees as other users.
+        # The staging parent and its receipts keep following the host umask.
+        for public in (site, consumer):
+            for path in (public, *public.rglob('*')):
+                path.chmod(0o755 if path.is_dir() else 0o644)
         (staged/'signed-manifest.json').write_bytes(raw)
         result = {'schema':1, 'kind':'apt-publication', 'status':'prepared',
                   'builder_version':__version__, 'base_url':base,
@@ -239,7 +244,10 @@ def prepare_publication(args):
         (staged/'SHA256SUMS').write_text('\n'.join(checksums)+'\n',encoding='utf-8')
         final = output/('karyo-apt-publication-'+job);staged.rename(final)
     except BaseException:
-        staged.rename(output/('.failed-publication-'+job))
+        # A signal may arrive just after the rename has already succeeded.
+        if staged.exists():
+            discard_success(staged)
+            staged.rename(output/('.failed-publication-'+job))
         raise
     print('Prepared static APT site and consumer configuration: '+str(final))
     return 0

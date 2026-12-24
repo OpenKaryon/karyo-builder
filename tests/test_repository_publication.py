@@ -6,7 +6,10 @@ import hashlib
 import gzip
 import io
 import json
+import os
 from pathlib import Path
+import shutil
+import stat
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -229,6 +232,71 @@ class PublicationSequenceTest(unittest.TestCase):
         failed, = self.output.glob('.failed-publication-*')
         self.assertFalse((failed/'site/apt/pool/main/current.deb').exists())
 
+    def test_interrupted_publication_does_not_retain_a_prepared_receipt(self):
+        snapshot = self.snapshot('first', hours=1)
+        write_text, rename = Path.write_text, Path.rename
+
+        def interrupted_write(path, data, **options):
+            if path.name != interrupted:
+                return write_text(path, data, **options)
+            write_text(path, data[:len(data)//2], **options)
+            raise KeyboardInterrupt
+
+        def interrupted_rename(path, target):
+            if interrupted == 'publication' and target.name.startswith('karyo-apt-publication-'):
+                self.assertEqual(json.loads((path/'manifest.json').read_text())['status'], 'prepared')
+                self.assertTrue((path/'SHA256SUMS').is_file())
+                raise KeyboardInterrupt
+            return rename(path, target)
+
+        for interrupted in ('manifest.json', 'SHA256SUMS', 'publication'):
+            output = self.root/('out-'+interrupted)
+            with (self.subTest(interrupted=interrupted),
+                  patch.object(Path, 'write_text', interrupted_write),
+                  patch.object(Path, 'rename', interrupted_rename)):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.prepare(snapshot, output=output)
+                failed, = output.iterdir()
+                self.assertTrue(failed.name.startswith('.failed-publication-'))
+                self.assertEqual({path.name for path in failed.iterdir()},
+                                 {'site', 'consumer', 'signed-manifest.json'})
+
+    def test_interruption_after_rename_keeps_the_complete_publication(self):
+        snapshot = self.snapshot('first', hours=1)
+        rename = Path.rename
+
+        def finish_then_interrupt(path, target):
+            result = rename(path, target)
+            if target.name.startswith('karyo-apt-publication-'):
+                raise KeyboardInterrupt
+            return result
+
+        with patch.object(Path, 'rename', finish_then_interrupt), self.assertRaises(KeyboardInterrupt):
+            self.prepare(snapshot)
+        complete, = self.output.iterdir()
+        self.assertTrue(complete.name.startswith('karyo-apt-publication-'))
+        self.assertEqual(json.loads((complete/'manifest.json').read_text())['status'], 'prepared')
+        self.assertIn(sha256(complete/'manifest.json'), (complete/'SHA256SUMS').read_text())
+
+    @unittest.skipIf(os.name == 'nt', 'native output permissions')
+    def test_private_umask_opens_only_the_public_trees(self):
+        private, public = {(True, 0o700), (False, 0o600)}, {(True, 0o755), (False, 0o644)}
+        self.addCleanup(os.umask, os.umask(0o077))
+        previous = self.prepare(self.snapshot('first', hours=2))
+        # An earlier result may still have the modes of its own private umask.
+        for path in (previous, *previous.rglob('*')):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        update = self.snapshot('second', hours=1)
+        result = self.prepare(update, previous)
+        self.assertEqual((result/'site/apt/pool/main/first.deb').read_bytes(), b'first')
+        for name in ('site', 'consumer'):
+            deployed = shutil.copytree(result/name, self.root/'deployed'/name)
+            self.assertEqual(modes(deployed, *deployed.rglob('*')), public)
+        for tree in (update, previous):
+            self.assertEqual(modes(tree, *tree.rglob('*')), private)
+        receipts = [result/name for name in ('manifest.json', 'signed-manifest.json', 'SHA256SUMS')]
+        self.assertEqual(modes(self.output.parent, self.output, result, *receipts), private)
+
     def test_expired_previous_release_only_supplies_its_date(self):
         old, new = (self.snapshot(name, hours=hours) for name, hours in (('old', 24*30), ('new', 1)))
         previous = self.root/'expired';(previous/'site').mkdir(parents=True)
@@ -268,3 +336,7 @@ class PublicationSequenceTest(unittest.TestCase):
 
 def sha256(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def modes(*paths):
+    return {(path.is_dir(), stat.S_IMODE(path.stat().st_mode)) for path in paths}

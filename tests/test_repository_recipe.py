@@ -12,8 +12,10 @@ import unittest
 from unittest.mock import patch
 
 from karyo_builder import repository_container
-from karyo_builder.repository import build_repository
+from karyo_builder.image import capture_repository
+from karyo_builder.repository import build_repository, file_inventory
 from karyo_builder.repository_recipe import capture_recipe
+from karyo_builder.repository_sign import sign_repository
 from test_recipe import mode, mounts
 
 
@@ -206,6 +208,113 @@ class RepositoryStageTest(unittest.TestCase):
         self.assertTrue((failed / "build.log").is_file())
         self.assertFalse((failed / "manifest.json").exists())
         self.assertFalse((failed / "SHA256SUMS").exists())
+
+
+FINGERPRINT = "A" * 40
+
+
+def fake_gpg(args):
+    """Stand in for gpg: the fixtures contain no keys or real signatures."""
+    if "--output" in args:
+        Path(args[args.index("--output") + 1]).write_bytes(b"synthetic")
+    return "fpr" + ":" * 9 + FINGERPRINT + "\n[GNUPG:] VALIDSIG " + FINGERPRINT
+
+
+class SigningStageTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.snapshot, self.output = self.root / "snapshot", self.root / "signed"
+        for name in RepositoryStageTest.files:
+            path = self.snapshot / "repository" / name
+            path.parent.mkdir(parents=True)
+            path.write_bytes(b"fixture")
+        (self.snapshot / "manifest.json").write_text(json.dumps({
+            "schema": 1, "kind": "apt-repository", "status": "success", "signatures": "absent",
+            "configuration": {"codename": "trixie", "component": "main", "architecture": "amd64"},
+            "inputs": [], "files": file_inventory(self.snapshot / "repository")}))
+        for path in (self.output, self.root / "gnupg"):
+            path.mkdir()
+
+    def sign(self, interrupted=None):
+        """Sign the synthetic snapshot and return the only directory this run added."""
+        write_text, rename = Path.write_text, Path.rename
+
+        def interrupted_write(path, data, **options):
+            if path.name != interrupted:
+                return write_text(path, data, **options)
+            write_text(path, data[:len(data) // 2], **options)
+            raise KeyboardInterrupt
+
+        def interrupted_rename(path, target):
+            final = target.name.startswith("karyo-signed-repository-")
+            if final and interrupted == "before rename":
+                raise KeyboardInterrupt
+            rename(path, target)
+            if final and interrupted == "after rename":
+                raise KeyboardInterrupt
+
+        args = SimpleNamespace(snapshot=self.snapshot, output=self.output, gnupg_home=self.root / "gnupg",
+                               key=FINGERPRINT, gpg="gpg")
+        existing = set(self.output.iterdir())
+        with (patch("karyo_builder.repository_sign.shutil.which", return_value="gpg"),
+              patch("karyo_builder.repository_sign.command", side_effect=fake_gpg),
+              patch.object(Path, "write_text", interrupted_write),
+              patch.object(Path, "rename", interrupted_rename),
+              self.assertRaises(KeyboardInterrupt) if interrupted else contextlib.nullcontext(),
+              contextlib.redirect_stdout(io.StringIO())):
+            sign_repository(args)
+        added, = set(self.output.iterdir()) - existing
+        return added
+
+    def capture(self, signed, expected):
+        """Hand the result to the capture shared by the image and publication stages."""
+        with patch("karyo_builder.image.command"):
+            capture_repository(signed, expected, self.root / "captured")
+
+    def test_interrupted_signing_keeps_its_inputs_but_no_capturable_success(self):
+        completed = self.sign()
+        contents = file_inventory(completed)
+        # The record is reproducible, so a retained copy would match this selected hash.
+        expected = hashlib.sha256((completed / "manifest.json").read_bytes()).hexdigest()
+        for interrupted in ("manifest.json", "SHA256SUMS", "before rename"):
+            with self.subTest(interrupted=interrupted):
+                failed = self.sign(interrupted)
+                self.assertTrue(failed.name.startswith(".failed-signing-"))
+                self.assertEqual({path.name for path in failed.iterdir()},
+                                 {"repository", "unsigned-manifest.json"})
+                self.assertEqual(file_inventory(failed / "repository"), file_inventory(completed / "repository"))
+                with self.assertRaises(FileNotFoundError):
+                    self.capture(failed, expected)
+        self.assertEqual(file_inventory(completed), contents)
+
+    def test_interruption_after_the_final_rename_propagates_and_keeps_the_result(self):
+        earlier = self.sign()
+        contents = file_inventory(earlier)
+        completed = self.sign("after rename")
+        self.assertTrue(completed.name.startswith("karyo-signed-repository-"))
+        for result in (earlier, completed):
+            self.assertEqual(file_inventory(result), contents)
+
+    @unittest.skipIf(os.name == "nt", "native output permissions")
+    def test_restrictive_umask_leaves_the_captured_repository_readable_by_apt(self):
+        def modes(tree):
+            return {(path.is_dir(), mode(path)) for path in (tree, *tree.rglob("*"))}
+
+        for path in (self.snapshot, *self.snapshot.rglob("*")):
+            path.chmod(0o700 if path.is_dir() else 0o600)
+        previous = os.umask(0o077)
+        try:
+            published = self.sign()
+            self.capture(published, hashlib.sha256((published / "manifest.json").read_bytes()).hexdigest())
+        finally:
+            os.umask(previous)
+        for tree in (published / "repository", self.root / "captured"):
+            self.assertEqual(modes(tree), {(True, 0o755), (False, 0o644)})
+        # Neither the selected snapshot nor the enclosing result is opened to other users.
+        self.assertEqual(modes(self.snapshot), {(True, 0o700), (False, 0o600)})
+        self.assertEqual(mode(published), 0o700)
 
 
 if __name__ == "__main__":

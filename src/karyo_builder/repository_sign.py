@@ -10,7 +10,7 @@ import subprocess
 import uuid
 
 from . import __version__
-from .cli import command, sha256
+from .cli import command, discard_success, sha256
 from .repository import file_inventory
 
 
@@ -76,6 +76,10 @@ def sign_repository(args):
         artifacts = file_inventory(target)
         if {item["file"]: item for item in artifacts if item["file"] in expected} != expected:
             raise ValueError("Signing changed an unsigned repository payload")
+        # Image capture keeps these modes and APT's sandbox user reads its copy, so they
+        # must not follow the umask. The enclosing result and its records still do.
+        for path in (target, *target.rglob("*")):
+            path.chmod(0o755 if path.is_dir() else 0o644)
         (staged / "unsigned-manifest.json").write_bytes(raw)
         result = {"schema": 1, "kind": "signed-apt-repository", "status": "success", "signatures": "verified",
                   "builder_version": __version__, "signer_sha256": sha256(Path(__file__)),
@@ -92,7 +96,10 @@ def sign_repository(args):
         (staged / "SHA256SUMS").write_text("\n".join(checksums) + "\n", encoding="utf-8")
         staged.rename(output / ("karyo-signed-repository-" + job))
     except BaseException:
-        staged.rename(output / (".failed-signing-" + job))
+        # An interruption after the final rename finds nothing staged: that result is complete.
+        if staged.exists():
+            discard_success(staged)
+            staged.rename(output / (".failed-signing-" + job))
         raise
     print(f"Signed repository and verification record: {output / ('karyo-signed-repository-' + job)}")
     return 0
