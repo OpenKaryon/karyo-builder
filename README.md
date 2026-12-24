@@ -255,6 +255,11 @@ separate because dependency versions and native ABIs follow the selected base.
 The manifest records that identity as well as the immutable Docker image ID.
 Karyo Linux ISO recipes remain Debian-based; this does not create an Ubuntu ISO.
 
+The `examples/lightdm-greeter.json` recipe builds the Karyo login UI for
+LightDM and requires the liblightdm-gobject development package in the build
+image. Rebuild older images before using this recipe. The distribution
+selects the installed X greeter and keeps the Wayland desktop session.
+
 The optional `examples/greeter.json` recipe builds the Karyo greetd frontend.
 Installing it does not change the current display manager. greetd/cage setup is
 an explicit administrator integration; its example and instructions install under

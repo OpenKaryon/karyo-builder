@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "source": {
+    "path": "../../karyo-de"
+  },
+  "package": {
+    "name": "karyo-lightdm-greeter",
+    "version": "0.1.0-1",
+    "architecture": "amd64",
+    "maintainer": "Karyo Developers <developers@openkaryon.invalid>",
+    "description": "Karyo sign-in screen for LightDM",
+    "section": "x11",
+    "depends": [
+      "libxcb-cursor0",
+      "karyo-fonts (= 0.1.0-4+20261217.1)"
+    ]
+  },
+  "build": {
+    "directory": ".",
+    "component": "lightdm-greeter-runtime"
+  }
+}
