@@ -104,7 +104,7 @@ fn field<'a>(value: &'a yaml::Value, name: &str) -> Option<&'a yaml::Value> {
 }
 
 /// Serializes a parsed value to JSON text. The parser has bounded its depth.
-struct Exact<'a>(&'a yaml::Value);
+pub(crate) struct Exact<'a>(pub(crate) &'a yaml::Value);
 
 impl Serialize for Exact<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {

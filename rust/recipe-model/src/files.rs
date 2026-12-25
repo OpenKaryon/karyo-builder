@@ -15,6 +15,7 @@ use serde_json::Value;
 use crate::fields::{mapping, relative, Fields, Identifier};
 use crate::{Error, User};
 
+pub(crate) use exact::Exact;
 pub use exact::{validate_document, ExactJson};
 
 /// The desktop list, which Builder writes into the home of every workspace.

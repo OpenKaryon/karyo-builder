@@ -21,3 +21,7 @@ serde_json = { version = "1", features = ["raw_value"] }
 
 [lints.rust]
 unsafe_code = "forbid"
+
+# Cargo ignores the profile of the parser crate when it builds karyo-recipe.
+[profile.release]
+overflow-checks = true

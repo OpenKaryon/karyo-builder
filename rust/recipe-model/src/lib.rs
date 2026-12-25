@@ -1,19 +1,21 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Typed model of the distribution recipe, schema 1.
 //!
-//! This is a port of `karyo_builder/distribution_recipe.py`, which Builder still
-//! uses for every recipe. See `docs/RECIPE_MODEL.md`.
+//! This is a port of `karyo_builder/distribution_recipe.py`. The program
+//! `karyo-recipe` makes it available to Builder. See `docs/RECIPE_MODEL.md`.
 //!
 //! [`validate_document`] takes the bytes of a recipe and opens no file.
 //! [`validate_partial`] checks data that a parser has already built, and keeps its
-//! numbers only as `serde_json` holds them. The types with recipe data deliberately
-//! lack `Debug`, because a recipe may be confidential.
+//! numbers only as `serde_json` holds them. The functions `render_*` write a checked
+//! recipe in the order of its document. The types with recipe data deliberately lack
+//! `Debug`, because a recipe may be confidential.
 mod error;
 mod extensions;
 mod fields;
 mod files;
 mod output;
 mod packages;
+mod render;
 mod repositories;
 mod system;
 mod url;
@@ -29,6 +31,7 @@ pub use files::{validate_document, ExactJson};
 pub use files::{Encoding as FileEncoding, ProvisionedFile, Source as FileSource};
 pub use output::Output;
 pub use packages::{Packages, Snapshot};
+pub use render::{render_normalized, render_plan, render_summary};
 pub use repositories::{Key, KeySource, Repository, RuntimeSource};
 pub use system::{Base, System};
 pub use users::{
