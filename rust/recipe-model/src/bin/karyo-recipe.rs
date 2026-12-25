@@ -8,6 +8,9 @@
 //! karyo-recipe check-secrets PATH
 //! karyo-recipe export-secrets PATH
 //! karyo-recipe inputs OPERATION...
+//! karyo-recipe compile-tree STAGE
+//! karyo-recipe export-tree PATH SECRETS_PATH STAGE
+//! karyo-recipe publish-tree STAGE DESTINATION
 //! ```
 //!
 //! All arguments are positional, so a path may begin with a dash. `validate` and
@@ -19,10 +22,14 @@
 //! of the stream. Standard output must be an anonymous Unix socket pair, which a
 //! shell does not provide. The reader must discard the data unless the status is 0.
 //!
-//! The remaining operations need the same kind of socket pair and use it in both
-//! directions. `check-secrets` and `export-secrets` take the path of a protected YAML
-//! file and receive the selected fields through the socket, so that no argument names
-//! them. The modules `secrets` and `inputs` describe their data.
+//! The remaining operations need the same kind of socket pair. `check-secrets` and
+//! `export-secrets` take the path of a protected YAML file and receive the selected
+//! fields through the socket, so that no argument names them. The modules `secrets` and
+//! `inputs` describe their data.
+//!
+//! `compile-tree` and `export-tree` fill a private directory that Builder has created,
+//! and `publish-tree` gives such a directory its final name. The modules `plans` and
+//! `publish` describe them.
 //!
 //! Every failure has the status 1 and one line of fixed text on standard error. It
 //! contains no path and no value of the recipe or the secrets.
@@ -45,6 +52,10 @@ use karyo_recipe_model::{
 // The default place is src/bin, where Cargo takes every file for another program.
 #[path = "karyo-recipe/inputs.rs"]
 mod inputs;
+#[path = "karyo-recipe/plans.rs"]
+mod plans;
+#[path = "karyo-recipe/publish.rs"]
+mod publish;
 #[path = "karyo-recipe/secrets.rs"]
 mod secrets;
 
@@ -111,6 +122,12 @@ fn run(arguments: &[OsString]) -> Result<(), Failure> {
             secrets::run(secrets::Operation::Export, path, anonymous_socket()?)
         }
         [operation, rest @ ..] if operation == "inputs" => inputs::run(rest, anonymous_socket()?),
+        [operation, rest @ ..] if operation == "compile-tree" => {
+            plans::run(rest, anonymous_socket()?)
+        }
+        [operation, rest @ ..] if operation == "export-tree" || operation == "publish-tree" => {
+            publish::run(operation, rest, anonymous_socket()?)
+        }
         _ => Err(Failure::new(ARGUMENTS)),
     }
 }

@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Checks and exports the values that a recipe selects from a protected YAML file.
 //!
-//! Builder sends the selection through the socket pair: its length as four bytes in
-//! big-endian order, and a JSON array of `{"field", "encoding", "chain"}`. The answer
-//! is `OK` with a line feed, once every selected value is valid. An export continues
-//! with the length and the bytes of each value, in the order of the selection.
+//! The module `publish` derives the selection from a recipe and writes the values to files.
+//!
+//! For `check-secrets` and `export-secrets`, Builder sends the selection through the
+//! socket pair: its length as four bytes in big-endian order, and a JSON array of
+//! `{"field", "encoding", "chain"}`. The answer is `OK` with a line feed, once every
+//! selected value is valid. An export continues with the length and the bytes of each
+//! value, in the order of the selection.
 //!
 //! Failures and frames name no field, and nothing reports values that are not selected.
 use std::borrow::Cow;
@@ -41,15 +44,11 @@ pub(super) fn run(
     mut stream: UnixStream,
 ) -> Result<(), Failure> {
     let selection = receive(&mut stream)?;
-    let (secrets, _) = yaml::read_yaml(&lexical(path), true)?;
-    // Many entries can select one large value, so no payload is kept for the export.
-    for entry in &selection {
-        entry.payload(&secrets)?;
-    }
+    let secrets = Secrets::read(path, &selection)?;
     stream.write_all(ACCEPTED)?;
     if operation == Operation::Export {
         for entry in &selection {
-            let payload = entry.payload(&secrets)?;
+            let payload = secrets.payload(entry)?;
             let length = u32::try_from(payload.len()).map_err(|_| Failure::new(DEFECT))?;
             stream.write_all(&length.to_be_bytes())?;
             stream.write_all(&payload)?;
@@ -76,10 +75,33 @@ fn receive(stream: &mut UnixStream) -> Result<Vec<Entry>, Failure> {
     Ok(entries)
 }
 
+/// The content of a protected file. It lacks `Debug`, because it is confidential.
+pub(super) struct Secrets(yaml::Value);
+
+impl Secrets {
+    /// Reads the file once and checks the whole selection.
+    pub(super) fn read<'a>(
+        path: &OsStr,
+        selection: impl IntoIterator<Item = &'a Entry>,
+    ) -> Result<Self, Failure> {
+        let (value, _) = yaml::read_yaml(&lexical(path), true)?;
+        let secrets = Self(value);
+        // Many entries can select one large value, so no payload is kept for the export.
+        for entry in selection {
+            secrets.payload(entry)?;
+        }
+        Ok(secrets)
+    }
+
+    pub(super) fn payload(&self, entry: &Entry) -> Result<Cow<'_, [u8]>, Failure> {
+        entry.payload(&self.0)
+    }
+}
+
 /// One selected value.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub(super) struct Entry {
     /// A dotted path into the secrets.
     field: String,
     encoding: Encoding,
@@ -95,6 +117,29 @@ enum Encoding {
 }
 
 impl Entry {
+    /// Selects the content of a file from the encoding that the recipe names, if any.
+    pub(super) fn file(field: &str, encoding: Option<&str>) -> Option<Self> {
+        let encoding = match encoding {
+            None | Some("text") => Encoding::Text,
+            Some("json") => Encoding::Json,
+            Some(_) => return None,
+        };
+        Some(Self {
+            field: field.to_owned(),
+            encoding,
+            chain: false,
+        })
+    }
+
+    /// Selects the launch inventory of a workspace with a VPN chain.
+    pub(super) fn chain(user: &str, workspace: &str) -> Self {
+        Self {
+            field: format!("vpn_chains.{user}.{workspace}"),
+            encoding: Encoding::Json,
+            chain: true,
+        }
+    }
+
     /// Returns the exact bytes of the file that Builder provisions.
     fn payload<'a>(&self, secrets: &'a yaml::Value) -> Result<Cow<'a, [u8]>, Failure> {
         let value = self
