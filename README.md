@@ -19,7 +19,8 @@ bytes or the original snapshot; it does not infer licensing or run a build.
 See [the package-stage contract](docs/PACKAGE_STAGE.md) and
 [reviewed migration inventory](docs/MIGRATION.md).
 A native [recipe program](docs/RECIPE_MODEL.md) checks the
-[distribution YAML](docs/DISTRIBUTION_YAML.md) for every command that reads one.
+[distribution YAML](docs/DISTRIBUTION_YAML.md) for every command that reads one, and
+resolves its references to a separate secrets file.
 
 A separate [repository stage](docs/REPOSITORY_STAGE.md) prepares exact local
 binary/source inputs with native reprepro and signs snapshots through an

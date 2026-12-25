@@ -17,10 +17,11 @@ abstractions when a concrete caller needs them. Use isolated builds/GUI checks
 and native packaging tools.
 KaryoForge source is under a separate agent's ownership.
 
-The declarative distribution frontend reads recipes with `karyo-recipe` on Linux,
-without a fallback to Python. It uses PyYAML for bounded parsing of secrets and
-as the reference in tests; its upstream MIT license remains unchanged. Keep provider declarations and
-private configuration outside the generic implementation and examples.
+The declarative distribution frontend reads recipes and secrets with `karyo-recipe`
+on Linux, without a fallback to Python. PyYAML is only a test requirement, the
+`test` extra in `pyproject.toml`: the tests compare the program with a Python
+reference. Its upstream MIT license remains unchanged. Keep provider declarations
+and private configuration outside the generic implementation and examples.
 
 Commits use an English subject, two substantive English paragraphs explaining
 the problem, resulting behavior and validation, and an accurate co-author

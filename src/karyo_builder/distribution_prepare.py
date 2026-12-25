@@ -1,5 +1,9 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compile frozen YAML inputs into internal image, archive and runtime plans."""
+"""Compile frozen YAML inputs into internal image, archive and runtime plans.
+
+Commands resolve secret references only with native_secrets. The code for them in
+file_data and _chain_seeds is the reference that tests compare the program with.
+"""
 import copy
 import ctypes
 import hashlib
@@ -10,10 +14,11 @@ import shutil
 import tempfile
 
 from .apt_sources import Catalog, install
-from .configuration_yaml import read_yaml
-from .distribution_inputs import encoded, outside_git, protected_plan, sha256, verify_inputs, write
+from .distribution_inputs import encoded, outside_git, protected_plan, verify_inputs, write
 from .distribution_recipe import application_role, load_distribution
 from .image_recipe import parse_image_recipe
+from .native_inputs import copy_inputs
+from .native_secrets import check, export, request
 
 
 def file_data(entry, secrets):
@@ -38,7 +43,7 @@ def file_data(entry, secrets):
     return result
 
 
-def runtime_plan(value, root=None, secrets=None):
+def runtime_plan(value, root=None):
     """Passwords are chosen on the installed system, never rendered into media."""
     plan = {'schema': 1, 'users': copy.deepcopy(value['users']), 'files': [],
             'application_visibility': {'hidden_launchers': value['system']['hidden_launchers'],
@@ -59,9 +64,6 @@ def runtime_plan(value, root=None, secrets=None):
             if not value['confidential']:
                 raise ValueError('Public images cannot request external credentials')
             binding['external'] = True
-            if secrets is not None:
-                # The compatibility option verifies availability only.
-                checked_data(entry, secrets)
         elif root is not None:
             write(root / 'payload' / filename, checked_data(entry, {}))
         plan['files'].append(binding)
@@ -77,23 +79,33 @@ def checked_data(entry, secrets):
     return data
 
 
-def _chain_seeds(plan, secrets):
-    # These are host inputs, never file targets in a workspace home.
+def _external_files(plan, value):
+    """Pair the name of each external file with the request for its payload."""
+    return [(binding['payload'], request(entry['value']['secret'], entry['value'].get('encoding', 'text')))
+            for binding, entry in zip(plan['files'], value['files']) if binding.get('external')]
+
+
+def _chains(plan):
+    """Pair names and requests of the host inputs, which are never file targets in a workspace home."""
     for user in plan['users']:
         for workspace in user['workspaces']:
-            if 'vpn_chain' not in workspace:
-                continue
-            key = user['id'] + '.' + workspace['id']
-            entry = {'value': {'secret': 'vpn_chains.' + key, 'encoding': 'json'}}
-            data = checked_data(entry, secrets)
-            row = json.loads(data)
-            if (len(data) > 65536 or type(row) is not dict
-                    or set(row) != {'schema', 'links', 'dns', 'inner_sha256', 'outer_sha256', 'recovery'}
-                    or type(row['schema']) is not int or row['schema'] != 1
-                    or type(row['links']) is not dict or set(row['links']) != {'physical', 'carrier', 'applications', 'direct'}
-                    or type(row['dns']) is not dict or set(row['dns']) != {'zone', 'upstream', 'records'}):
-                raise ValueError('Expected a bounded external launch inventory')
-            yield 'chain-' + key + '.json', data
+            if 'vpn_chain' in workspace:
+                key = user['id'] + '.' + workspace['id']
+                yield 'chain-' + key + '.json', request('vpn_chains.' + key, 'json', chain=True)
+
+
+def _chain_seeds(plan, secrets):
+    """The reference for tests, see above."""
+    for name, item in _chains(plan):
+        data = checked_data({'value': {'secret': item['field'], 'encoding': item['encoding']}}, secrets)
+        row = json.loads(data)
+        if (len(data) > 65536 or type(row) is not dict
+                or set(row) != {'schema', 'links', 'dns', 'inner_sha256', 'outer_sha256', 'recovery'}
+                or type(row['schema']) is not int or row['schema'] != 1
+                or type(row['links']) is not dict or set(row['links']) != {'physical', 'carrier', 'applications', 'direct'}
+                or type(row['dns']) is not dict or set(row['dns']) != {'zone', 'upstream', 'records'}):
+            raise ValueError('Expected a bounded external launch inventory')
+        yield name, data
 
 
 def export_seeds(configuration, secrets_path, destination):
@@ -104,28 +116,19 @@ def export_seeds(configuration, secrets_path, destination):
     if not value['confidential']:
         raise ValueError('Public installations cannot export seeds')
     plan = runtime_plan(value)
-    selected = [(binding['payload'], entry) for binding, entry in zip(plan['files'], value['files'])
-                if binding.get('external')]
-    if not selected and not protected_plan(value):
+    files = [*_external_files(plan, value), *_chains(plan)]
+    if not files:
         raise ValueError('No external files are declared')
-    secrets = read_yaml(secrets_path, private=True)[0]
-
-    def payloads():
-        for name, entry in selected:
-            yield name, checked_data(entry, secrets)
-        yield from _chain_seeds(plan, secrets)
-
-    # Validate in memory first. Generate the same bytes from the same parsed
-    # data during staging to avoid retaining hundreds of copies of one field.
-    names = [name for name, _ in payloads()]
     canonical = (json.dumps(plan, sort_keys=True, ensure_ascii=False) + '\n').encode()
-    binding = encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(), 'files': names})
-    target = Path(destination)
-    if not target.name or target.name == '..':
-        raise ValueError('Select a new seed directory')
-    # Resolve only the parent. Even a dangling link occupies the final name.
-    _publish_private(outside_git(target.parent) / target.name, payloads(), binding)
-    return {'status': 'exported', 'files': len(names)}
+    binding = encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(), 'files': [name for name, _ in files]})
+    # The program validates every field first, then sends one payload at a time.
+    with export(secrets_path, files) as payloads:
+        target = Path(destination)
+        if not target.name or target.name == '..':
+            raise ValueError('Select a new seed directory')
+        # Resolve only the parent. Even a dangling link occupies the final name.
+        _publish_private(outside_git(target.parent) / target.name, payloads, binding)
+    return {'status': 'exported', 'files': len(files)}
 
 
 def _rename_new(staged, destination):
@@ -148,33 +151,13 @@ def _publish_private(directory, payloads, binding):
     try:
         for name, data in payloads:
             write(staged / name, data)
+        # The payloads have ended without an error, so the program has succeeded.
         write(staged / 'binding.json', binding)
         _rename_new(staged, directory)
     except BaseException:
         # Surface cleanup failures because the temporary files contain secrets.
         shutil.rmtree(staged)
         raise
-
-
-def copy_inputs(source, target, records):
-    target.mkdir()
-    rows = []
-    copied = {}
-    for item in records:
-        path = source / item['file']
-        destination = target / path.name
-        # Snapshots of different binaries may each carry their common source
-        # closure. Capture already requires one input per binary package.
-        if path.suffix != '.deb' and copied.get(path.name) == item['sha256']:
-            continue
-        copied[path.name] = item['sha256']
-        if destination.exists():
-            raise ValueError('Repository inputs require distinct basenames')
-        shutil.copyfile(path, destination)
-        if sha256(destination) != item['sha256']:
-            raise ValueError('Package input changed during preparation')
-        rows.append({'path': destination.relative_to(target.parent).as_posix(), 'sha256': item['sha256']})
-    return rows
 
 
 def prepare_distribution(configuration, inputs, expected, destination, *, secrets_path=None):
@@ -191,7 +174,9 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
         raise ValueError('Capture the compatible composition runtime package before preparing media')
     if secrets_path and not value['confidential']:
         raise ValueError('Public installations cannot use a secrets file')
-    secrets = read_yaml(secrets_path, private=True)[0] if secrets_path else None
+    if secrets_path:
+        # The compatibility option verifies availability only, and only of files.
+        check(secrets_path, [item for _, item in _external_files(runtime_plan(value), value)])
     root = outside_git(destination)
     if root.is_relative_to(source) or source.is_relative_to(root):
         raise ValueError('Prepared and fetched inputs need separate directories')
@@ -219,7 +204,7 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
     overlay = root / 'overlay'
     overlay.mkdir(mode=0o700)
     chroot = overlay / 'includes.chroot'
-    plan = runtime_plan(value, chroot / 'etc/karyo-linux/composition', secrets)
+    plan = runtime_plan(value, chroot / 'etc/karyo-linux/composition')
     if value['repositories']:
         managed = [row['id'] for row in value['repositories'] if row['runtime_source'] == 'managed']
         install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition', source_ids=managed)

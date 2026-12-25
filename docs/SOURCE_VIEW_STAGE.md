@@ -68,8 +68,8 @@ repository. One configuration file outside the checkout selects them:
 
 ```sh
 apt-get install cargo python3-venv librust-flate2-dev librust-libc-dev \
-  librust-serde-dev librust-serde-derive-dev librust-serde-json-dev \
-  librust-sha2-dev librust-yaml-rust2-dev
+  librust-rustix-dev librust-serde-dev librust-serde-derive-dev \
+  librust-serde-json-dev librust-sha2-dev librust-yaml-rust2-dev
 export CARGO_HOME=/var/tmp/karyo-cargo
 mkdir -p "$CARGO_HOME"
 cat > "$CARGO_HOME/config.toml" <<'EOF'
@@ -83,7 +83,8 @@ python3 -m venv .venv
 .venv/bin/python -m pip install .
 ```
 
-pip may still download setuptools and PyYAML. The images from
+pip may still download setuptools for the build. An installed Builder needs no other
+Python package; PyYAML is only the optional `test` extra. The images from
 `environments/debian13` and `environments/ubuntu2604` already contain Cargo, the
 crates and this configuration. Rebuild older images, which lack `yaml-rust2`.
 
@@ -161,6 +162,7 @@ paired exclusion of a tree with linked, long and Unicode paths, header limits fo
 names, targets, owners and times, and block and record boundaries. It also covers
 the refusal of unsupported input and, with a shell stand-in, failed processes and
 untrue reports. `test_packaging.py` builds the sdist, the wheel and an editable
-install without network access, then exports views and reads a distribution recipe
-with the results. It is skipped if pip, setuptools or Cargo is absent. `cargo test` creates
+install without network access, then exports views, reads a distribution recipe,
+exports synthetic seeds and copies a package input with the results. PyYAML is blocked
+for the last two. It is skipped if pip, setuptools or Cargo is absent. `cargo test` creates
 `rust/source-view/Cargo.lock`, which builds of Builder ignore.

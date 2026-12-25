@@ -39,7 +39,9 @@ The completed `capture.json` digest selects the input cohort for preparation.
 `karyo-builder prepare distro.yaml --inputs /srv/work/inputs
 --inputs-sha256 <digest> --secrets /srv/private/secrets.yaml --output /srv/work/prepared`
 creates the internal image/repository recipes and root-private composition overlay.
-The optional secrets argument validates references only. Omit it on build hosts.
+The optional secrets argument only checks the file and the references under `files`,
+before anything is created. It does not check VPN launch inventories. Omit it on
+build hosts.
 The overlay contains literal text and JSON, so never use literal values for
 credentials. Confidential file references become numbered external slots with
 no secret values or hashes on the medium. Public recipes reject these slots.
@@ -47,7 +49,8 @@ no secret values or hashes on the medium. Public recipes reject these slots.
 On a separate trusted Linux system run the following command as root with the
 same composition and an unused destination name on separate protected storage.
 The parent directory must already exist and be under the operator's control.
-Export validates all fields before writing private staging files. Publication
+Export validates all fields before writing private staging files. A failure or an
+interrupt from the keyboard removes these files and publishes nothing. Publication
 requires Linux support for `renameat2` with `RENAME_NOREPLACE`. Existing names,
 including empty directories, are preserved. After a power loss, check this
 protected storage for leftover `.karyo-seeds-*` directories before reuse.
@@ -139,6 +142,30 @@ positions but no values or paths. Every other failure is reported as `distributi
 input or output is unavailable`. If the selected files are accessible, check that
 the installation contains `karyo-recipe`.
 
+### Secrets
+
+The same program reads the secrets file for `prepare --secrets` and `export-seeds`.
+It must be a regular file of at most 1 MiB with one link and no permissions for its
+group and other users. The program reads it once and checks every selected field
+before it answers:
+
+- A text field must be a string. A JSON field can have any value and is written with
+  sorted keys, exact integers and an indent of two spaces.
+- Each payload has at most 1 MiB, and each launch inventory at most 64 KiB.
+
+Builder sends the selected field names, and the program returns the payloads, through
+an unnamed socket as above. For `prepare`, it returns only that all fields are valid.
+Arguments contain only the path of the file. Fields that the recipe does not select
+never reach Builder. Builder writes one payload at a time to the private staging
+directory, and adds `binding.json` and publishes the directory only after the program
+has succeeded. It waits at most two minutes for each answer.
+
+Builder shows a refusal only if it is one of its known fixed messages, which name
+neither the field nor a value. Any other failure of the program is reported as
+unavailable input or output. No command prints a secret or falls back to Python.
+
+### Reference
+
 `karyo_builder/distribution_recipe.py` keeps the Python validation only as a
 reference for tests. `tests/test_native_recipe_cli.py` compares the output, plans,
 messages and loaded recipes with it. Both refuse the same recipes in the following
@@ -187,9 +214,9 @@ cases, but the message of the program differs deliberately:
 Unknown fields, duplicate mappings/IDs/destinations, conflicting package versions,
 unsupported policy combinations and links to undeclared workspaces are rejected.
 The YAML parser also rejects anchors, aliases and explicit object tags; errors
-omit values. PyYAML >=6.0.2,<7 still parses the separate secrets file and serves the
-reference validation in tests; `validate` and `plan` do not import it. Its upstream
-MIT license remains unchanged. Runtime application consumes generated data, not YAML.
+omit values. The same rules apply to the separate secrets file. No command imports
+PyYAML. Only the reference in tests needs version >=6.0.2,<7, the optional `test`
+extra; its upstream MIT license remains unchanged. Runtime application consumes generated data, not YAML.
 
 Package installation is system-wide. Per-workspace selections define the union
 to install and the application visibility/data policy, not separate dpkg databases

@@ -30,6 +30,9 @@ karyo-builder package examples/desktop-integration.json --output out/desktop-acc
 karyo-builder package tests/fixtures/runtime.json --output out/runtime-acceptance
 ```
 
+These are the commands of that run. The current unit tests also need PyYAML, which
+Builder itself no longer installs: use `python -m pip install '.[test]'` instead.
+
 All seven host tests pass. They cover recipe/path validation, default HEAD and
 explicit tag selection, absent input, unsupported ELF ABI and ordinary
 data/static objects. Both Qt test targets pass: theme/painting and desktop

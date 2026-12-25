@@ -5,8 +5,8 @@
 //! and needs Unix.
 //!
 //! The sibling crate `recipe-model` depends on this one. Its program `karyo-recipe`
-//! reads every distribution recipe for Builder on Linux, without a fallback to Python.
-//! The Python loader still reads secrets and is the reference for the comparison tests.
+//! reads every distribution recipe and secrets file for Builder on Linux, without a
+//! fallback to Python. The Python loader is only the reference for the comparison tests.
 mod directive;
 mod error;
 #[cfg(unix)]

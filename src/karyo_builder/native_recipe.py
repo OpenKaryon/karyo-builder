@@ -50,6 +50,16 @@ def drain(streams, deadline):
                     selector.unregister(key.fileobj)
 
 
+def failure(status, errors):
+    """Return the exception for a program that has failed or written diagnostics."""
+    # Anything but the one expected line, such as a panic message, may be private.
+    refusal = re.fullmatch(rb'karyo-builder: ([ -~]+)\n', errors)
+    if status != 1 or refusal is None:
+        return RuntimeError(BROKEN)
+    message = refusal[1].decode('ascii')
+    return OSError(message) if message == UNAVAILABLE else ValueError(message)
+
+
 def run(operation, *paths):
     """Return the output of one operation, or raise the reason of its refusal.
 
@@ -77,12 +87,7 @@ def run(operation, *paths):
         raise RuntimeError(BROKEN) from None
     if status == 0 and not errors:
         return bytes(output)
-    # Anything but the one expected line, such as a panic message, may be private.
-    refusal = re.fullmatch(rb'karyo-builder: ([ -~]+)\n', errors)
-    if status != 1 or refusal is None:
-        raise RuntimeError(BROKEN)
-    message = refusal[1].decode('ascii')
-    raise OSError(message) if message == UNAVAILABLE else ValueError(message)
+    raise failure(status, errors)
 
 
 def report(operation, *paths):

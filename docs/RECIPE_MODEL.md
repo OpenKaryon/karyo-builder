@@ -1,13 +1,15 @@
-# Rust recipe model, fourth stage
+# Rust recipe model, fifth stage
 
 `rust/recipe-model` is the native validation of the
 [distribution recipe](DISTRIBUTION_YAML.md), schema 1. It checks every section of a
 recipe and turns it into typed values. Its program `karyo-recipe` reads the recipe for
-`validate`, `plan`, `fetch`, `prepare`, `build` and `export-seeds`.
+`validate`, `plan`, `fetch`, `prepare`, `build` and `export-seeds`. It also resolves the
+secret fields that a recipe selects and handles files among the captured build inputs.
 
-Python still parses the command line, reads secrets with PyYAML and runs the build. Its
-own validation in `karyo_builder/distribution_recipe.py` remains only for the comparisons
-below and never replaces the program.
+Python still parses the command line, writes plans and private seed directories, and runs
+Git, APT and the build stages. Its own validation in `karyo_builder/distribution_recipe.py`,
+the secret lookup in `distribution_prepare.py` and `configuration_yaml.py` remain only for
+the comparisons below and never replace the program. No command imports PyYAML.
 
 ## The installed program
 
@@ -24,9 +26,12 @@ The program is an internal helper, and its arguments can change with any version
 | `validate PATH` | the summary with counts as one JSON line |
 | `plan PATH [OUTPUT_PATH]` | the same summary, and optionally a new redacted plan file with mode 0600 |
 | `capture PATH` | the recipe itself, for Builder only |
+| `check-secrets PATH` | whether the selected fields of a secrets file are valid, for Builder only |
+| `export-secrets PATH` | the payloads of these fields, for Builder only |
+| `inputs OPERATION ...` | [operations on build input files](#build-inputs), for Builder only |
 
 Every failure has exit status 1 and one line on standard error. The line contains fixed
-text and list positions, never a path or a value from the recipe.
+text and list positions, never a path or a value from the recipe or the secrets file.
 
 `capture` passes on confidential data. It therefore writes only to an anonymous Unix
 socket pair, which Builder creates for the process, and refuses a terminal, file or
@@ -35,6 +40,44 @@ exact bytes of the file, and the normalized recipe as compact JSON up to the end
 stream. Builder accepts it only if the process also succeeded. Both parts come from one
 read of the file, so a later change of the file cannot separate them. Recipe data never
 appears in arguments, environment variables or logs.
+
+### Secrets
+
+`check-secrets` and `export-secrets` need the same kind of socket and check it before they
+open the file. All lengths are four bytes in big-endian order:
+
+1. Builder sends the length of the request and the request itself, at most 4 MiB of
+   compact JSON: a list of `{"field": "service.token", "encoding": "text", "chain": false}`
+   in the order of the output. The encoding is `text` or `json`, and `chain` marks a VPN
+   launch inventory.
+2. The program reads the YAML file once and checks every selected field. If all are valid,
+   it answers with the three bytes `OK\n`.
+3. `export-secrets` then sends the length and the bytes of each payload, without names.
+4. The stream ends, and the exit status is 0.
+
+`karyo_builder/native_secrets.py` is the other side. It creates nothing before the `OK`
+and holds one payload at a time. It accepts the result only with exactly the expected
+payloads, the end of the stream, an empty standard error and the status 0. Otherwise, or
+after an interrupt, it stops the program, and the caller removes its private staging
+directory. Diagnostics are compared with a fixed list, so a new message of the program must
+be added to `REFUSALS` there; until then, Builder reports only a general failure.
+
+### Build inputs
+
+`inputs` needs the same kind of socket. Its operations work on the package files and
+captured inputs of `fetch` and `prepare`:
+
+| Arguments after `inputs` | Request | Purpose |
+| --- | --- | --- |
+| `capture DIRECTORY TARGET` | list of names to skip | capture the loose files of the local package directory |
+| `inventory ROOT` | none | list the captured files |
+| `manifest ROOT` | the expected SHA256 digest as a string | return the manifest |
+| `copy SOURCE TARGET` | list of objects with `file` and `sha256` | create `TARGET` and copy the package files into it |
+
+Requests and answers are JSON after their length, four bytes in big-endian order. Only the
+answer of `manifest` contains the raw bytes of the file instead of JSON. The limits are
+64 MiB for a message, 262,144 files, a directory depth of 128, and 8 GiB for each loose
+input file. `karyo_builder/native_inputs.py` is the other side.
 
 ## Scope
 
@@ -86,7 +129,8 @@ not install files from this result if the data came from the text of a recipe. T
 mappings with a special key, which input could contain as well.
 
 Neither function opens a file, resolves a secret, runs a command or uses a network. Only
-the program opens files: the recipe and, for `plan`, the new output.
+the program opens files: the recipe, the secrets file, captured build inputs and, for
+`plan`, the new output.
 
 ## Repository URLs and keys
 
@@ -130,9 +174,10 @@ already differs in this way between Debian 13 and Ubuntu 26.04.
 
 Use the build environment of the
 [source view stage](SOURCE_VIEW_STAGE.md#build-and-install): Cargo with Rust 1.85 or
-later, the packaged `libc`, `serde`, `serde_json` and `yaml-rust2` crates, and
-`CARGO_HOME` with the offline configuration. The Python tests also need PyYAML
-(`python3-yaml`), because Python's validation imports it.
+later, the packaged `libc`, `rustix` (at least 0.38 and below 2, with its `fs` feature),
+`serde`, `serde_json`, `sha2` (0.10) and `yaml-rust2` crates, and `CARGO_HOME` with the
+offline configuration. The Python tests also need PyYAML, because
+the reference imports it: install `python3-yaml` or the `test` extra, `pip install '.[test]'`.
 
 ```sh
 export CARGO_HOME=/var/tmp/karyo-cargo CARGO_TARGET_DIR=/var/tmp/karyo-target
@@ -162,7 +207,13 @@ its source with the rest of both crates, but no installation contains the driver
 `test_packaging.py` runs `validate`, `plan` and the internal loading of a recipe from an
 installed wheel and an editable install, and compares the results with Python. It also
 removes the program and replaces it with a failing one. A working copy on `PATH` must not
-help in either case.
+help in either case. With PyYAML blocked, it exports synthetic seeds and copies a package
+input.
+
+`test_native_secrets.py` compares the payloads and messages for synthetic secrets with the
+Python reference, speaks to the program directly, and replaces it with scripts that stop,
+stall, send too much or print a marked value. None of them may publish a directory, leave a
+staged file or process behind, or reveal the value.
 
 `test_recipe.py` and the `test_distribution_*.py` files also run commands that read a
 recipe. In a checkout, put the program beside the modules first, with

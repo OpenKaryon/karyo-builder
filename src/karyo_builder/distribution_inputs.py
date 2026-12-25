@@ -15,8 +15,7 @@ from . import __version__
 from .apt_sources import Catalog, capture, sha256
 from .distribution_recipe import load_distribution, package
 from .image_recipe import parse_image_recipe
-from .repository import file_inventory
-from .vendor_recipe import capture_file
+from .native_inputs import capture_files, inventory, read_manifest
 
 
 def encoded(value):
@@ -180,16 +179,11 @@ def capture_local(configuration, value, root):
             records.append(item)
     # Include explicitly supplied Debian source closures as well as binaries.
     # The repository stage validates DSC checksums and rejects unrelated files.
-    for path in sorted(directory.iterdir()):
-        if path.name.startswith('.') or path.name in snapshots:
-            continue
-        if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.+~_%\-]*', path.name):
-            raise ValueError('Local package input requires a canonical basename')
-        digest = sha256(path) if path.is_file() and not path.is_symlink() else ''
-        record = capture_file(path, target / path.name, digest, limit=8 * 1024**3)
-        if path.name.endswith('.deb'):
-            record.update(package_identity(target / path.name))
-        records.append(dict(record, file='local-packages/' + path.name))
+    for record in capture_files(directory, target, snapshots):
+        name = record['file']
+        if name.endswith('.deb'):
+            record.update(package_identity(target / name))
+        records.append(dict(record, file='local-packages/' + name))
     return records
 
 
@@ -327,36 +321,30 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
 
 
 def file_inventory_without_source(root):
-    rows = []
-    for path in sorted(root.iterdir()):
-        if path.name in ('source.git', 'capture.json'):
-            continue
-        if path.is_symlink():
-            raise ValueError('Captured distribution files must not be links')
-        if path.is_dir():
-            rows.extend(dict(item, file=path.name + '/' + item['file']) for item in file_inventory(path))
-        else:
-            rows.append({'file': path.name, 'sha256': sha256(path), 'bytes': path.stat().st_size})
-    return sorted(rows, key=lambda row: row['file'])
+    return inventory(root)
 
 
 def verify_inputs(configuration, root, expected):
     root = Path(root).resolve(strict=True)
     if root.is_symlink() or root.stat().st_mode & 0o077:
         raise ValueError('Select a closed distribution input directory')
-    if not re.fullmatch('[a-f0-9]{64}', expected or '') or sha256(root / 'capture.json') != expected:
+    if not re.fullmatch('[a-f0-9]{64}', expected or ''):
         raise ValueError('Distribution input manifest differs from the selected digest')
+    # Parse the bytes that were checked, not a second read of the file.
+    manifest = read_manifest(root, expected)
     value, raw = load_distribution(configuration)
-    record = json.loads((root / 'capture.json').read_bytes())
+    record = json.loads(manifest)
     if (record.get('schema'), record.get('kind'), record.get('status'), record.get('configuration_sha256')) != (
             1, 'distribution-inputs', 'captured', sha256_bytes(raw)):
         raise ValueError('Distribution configuration differs from the captured input')
-    if file_inventory_without_source(root) != record['files']:
+    files = file_inventory_without_source(root)
+    if files != record['files']:
         raise ValueError('Distribution input data changed after capture')
     revision = record['source']['revision']
     actual = run(['git', '-C', root / 'source.git', 'rev-parse', 'refs/heads/captured^{commit}']).decode().strip()
     if actual != revision:
         raise ValueError('Captured source reference changed')
-    if sha256(root / 'source.tar') != record['source']['archive_sha256']:
+    # The inventory has just read the archive, so do not read it again.
+    if [item['sha256'] for item in files if item['file'] == 'source.tar'] != [record['source']['archive_sha256']]:
         raise ValueError('Captured source export changed')
     return value, record

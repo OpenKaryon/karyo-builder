@@ -2,12 +2,13 @@
 
 This crate reads bounded, data-only YAML in Rust. The sibling crate
 [`recipe-model`](../recipe-model) depends on it to validate raw recipe documents. Its
-program `karyo-recipe` is installed with Builder and reads the distribution recipe for
-every command on Linux that takes one; see [the recipe model](../../docs/RECIPE_MODEL.md).
+program `karyo-recipe` is installed with Builder and reads the distribution recipe and the
+separate secrets file for every command on Linux that takes one; see
+[the recipe model](../../docs/RECIPE_MODEL.md).
 
 Python still parses the command line and runs the build. `load_yaml` and `read_yaml` in
-`src/karyo_builder/configuration_yaml.py` still read secrets with PyYAML. For recipes they
-are only the reference of the comparison tests: no command falls back to them.
+`src/karyo_builder/configuration_yaml.py`, which need PyYAML, are only the reference of the
+comparison tests: no command uses them or falls back to them.
 
 ## API
 

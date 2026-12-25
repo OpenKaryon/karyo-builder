@@ -4,6 +4,7 @@
 Everything happens offline in a copy of the checkout. The programs are compiled
 twice, so these tests take longer than the others.
 """
+import hashlib
 from importlib.util import find_spec
 import json
 import os
@@ -69,6 +70,22 @@ from karyo_builder.distribution_recipe import load_distribution
 value, raw = load_distribution(sys.argv[1])
 print(json.dumps([value, raw.decode()]))
 '''
+# Exporting needs root only for the ownership of its files.
+AS_ROOT = '''
+import sys
+from unittest import mock
+from karyo_builder.cli import main
+with mock.patch('os.geteuid', return_value=0):
+    sys.exit(main())
+'''
+# How prepare copies captured packages.
+COPY = '''
+import json, sys
+from pathlib import Path
+from karyo_builder.distribution_prepare import copy_inputs
+root = Path(sys.argv[1])
+print(json.dumps(copy_inputs(root / 'inputs', root / 'packages', json.loads(sys.argv[2]))))
+'''
 REFUSAL = '#!/bin/sh\necho "karyo-builder: Only distribution schema 1 is supported" >&2\nexit 1\n'
 
 
@@ -119,7 +136,8 @@ class DistributionTest(ViewTest):
         cls.source = root / cls.sdist.name.removesuffix('.tar.gz')
         cls.wheel = build('build_wheel', cls.source, root / 'wheel')
         cls.site = root / 'site'
-        run(sys.executable, '-m', 'pip', 'install', '--no-index', '--no-deps', '--target', cls.site, cls.wheel)
+        # Without an index, this fails if Builder requires any other distribution.
+        run(sys.executable, '-m', 'pip', 'install', '--no-index', '--target', cls.site, cls.wheel)
 
     def execute(self, path, *command, **variables):
         """Run a new process that imports Builder from one directory."""
@@ -179,6 +197,61 @@ class DistributionTest(ViewTest):
         self.assertEqual(canonical(json.loads(plan.read_bytes())), canonical(
             {'kind': 'distribution-plan', 'base_resolved': False, 'configuration': expected}))
 
+    def without_pyyaml(self, path):
+        """Return variables that import Builder from this directory but make PyYAML unusable."""
+        blocked = Path(tempfile.mkdtemp(dir=self.root))
+        (blocked / 'yaml.py').write_text('raise SystemExit("PyYAML was imported")\n')
+        return {'PYTHONPATH': f'{blocked}{os.pathsep}{path}'}
+
+    def seeds(self):
+        """Return the arguments of an export with one selected and one other secret."""
+        recipe, _ = self.recipe()
+        folder = recipe.parent
+        recipe.write_bytes(DOCUMENT + b'''\
+  - user: owner
+    workspace: main
+    target: token.json
+    value: {secret: service.token, encoding: json}
+''')
+        secrets = folder / 'secrets.yaml'
+        secrets.write_text(f'service:\n  token: {{b: 123456789012345678901234567890, a: 1.0}}\n  other: {PRIVATE}\n')
+        secrets.chmod(0o600)
+        return folder / 'seeds', ('export-seeds', recipe, '--secrets', secrets, '--output', folder / 'seeds')
+
+    def assert_runs_without_pyyaml(self, path):
+        """Use the program for secrets and package inputs as well as for recipes."""
+        variables = self.without_pyyaml(path)
+        recipe, _ = self.recipe()
+        process = self.builder(path, 'validate', recipe, **variables)
+        self.assertEqual((process.returncode, process.stdout, process.stderr), (0, SUMMARY, ''))
+        output, arguments = self.seeds()
+        process = self.execute(path, sys.executable, '-c', AS_ROOT, *arguments, **variables)
+        self.assertEqual((process.returncode, process.stdout, process.stderr),
+                         (0, '{"status": "exported", "files": 1}\n', ''))
+        self.assertEqual({item.name for item in output.iterdir()}, {'file-2', 'binding.json'})
+        self.assertEqual((output / 'file-2').read_text(),
+                         '{\n  "a": 1.0,\n  "b": 123456789012345678901234567890\n}\n')
+        self.assertEqual(json.loads((output / 'binding.json').read_bytes())['files'], ['file-2'])
+        folder, data = output.parent.resolve(), b'synthetic package'
+        (folder / 'inputs').mkdir()
+        (folder / 'inputs/example_1.0_all.deb').write_bytes(data)
+        digest = hashlib.sha256(data).hexdigest()
+        # The program itself creates the target directory.
+        records = [{'file': 'example_1.0_all.deb', 'sha256': digest}]
+        process = self.execute(path, sys.executable, '-c', COPY, folder, json.dumps(records), **variables)
+        self.assertEqual((process.returncode, process.stderr), (0, ''))
+        self.assertEqual(json.loads(process.stdout), [{'path': 'packages/example_1.0_all.deb', 'sha256': digest}])
+        self.assertEqual((folder / 'packages/example_1.0_all.deb').read_bytes(), data)
+
+    def assert_refuses_secrets(self, path, **variables):
+        """Expect a safe error and no files from an export that is actually valid."""
+        output, arguments = self.seeds()
+        process = self.execute(path, sys.executable, '-c', AS_ROOT, *arguments, **variables)
+        self.assertEqual((process.returncode, process.stdout), (1, ''))
+        self.assertRegex(process.stderr, r'\Akaryo-builder: [^\n]+\n\Z')
+        self.assertNotIn(PRIVATE, process.stderr)
+        self.assertEqual({item.name for item in output.parent.iterdir()}, {'distro.yaml', 'secrets.yaml'})
+
     def assert_refuses_recipes(self, path, **variables):
         """Expect a safe error from every reader of a recipe that is actually valid."""
         recipe, plan = self.recipe()
@@ -199,6 +272,9 @@ class DistributionTest(ViewTest):
                    for path in (ROOT / crate / folder).rglob('*.rs')}
         sources.update(f'{crate}/Cargo.toml' for crate in CRATES)
         self.assertEqual({name for name in self.files if name.startswith('rust/')}, sources)
+        # The folder of these modules has the name of the program that they belong to.
+        self.assertLessEqual({f'rust/recipe-model/src/bin/karyo-recipe/{name}'
+                              for name in ('inputs.rs', 'inputs/files.rs', 'secrets.rs')}, self.files)
         self.assertLessEqual({'pyproject.toml', 'setup.py'}, self.files)
         self.assertFalse({f'src/{program}' for program in PROGRAMS} & self.files)
 
@@ -210,6 +286,16 @@ class DistributionTest(ViewTest):
                 self.assertTrue(archive.getinfo(program).external_attr >> 16 & 0o100, program)
             [metadata] = [name for name in archive.namelist() if name.endswith('.dist-info/WHEEL')]
             self.assertIn('Root-Is-Purelib: false', archive.read(metadata).decode())
+
+    def test_pyyaml_is_only_a_requirement_of_the_tests(self):
+        with zipfile.ZipFile(self.wheel) as archive:
+            [metadata] = [name for name in archive.namelist() if name.endswith('.dist-info/METADATA')]
+            lines = archive.read(metadata).decode().splitlines()
+        [required] = [line for line in lines if line.startswith('Requires-Dist:')]
+        self.assertRegex(required, r'PyYAML.*;\s*extra == .test.')
+
+    def test_installed_wheel_runs_without_pyyaml(self):
+        self.assert_runs_without_pyyaml(self.site)
 
     def test_installed_wheel_uses_its_own_program(self):
         self.assert_exports(self.site, self.site / FILTER)
@@ -232,9 +318,11 @@ class DistributionTest(ViewTest):
         """Neither PATH nor Python may replace a missing or failed recipe program."""
         site, _, search = self.without(RECIPE)
         self.assert_refuses_recipes(site, **search)
+        self.assert_refuses_secrets(site, **search)
         (site / RECIPE).write_text(REFUSAL)
         (site / RECIPE).chmod(0o755)
         self.assert_refuses_recipes(site, **search)
+        self.assert_refuses_secrets(site, **search)
 
     def test_editable_install_builds_the_programs_in_place(self):
         for program in PROGRAMS:
@@ -246,6 +334,7 @@ class DistributionTest(ViewTest):
         self.assertEqual(Path(path), self.source / 'src')
         self.assert_exports(path, self.source / 'src' / FILTER)
         self.assert_reads_recipes(path)
+        self.assert_runs_without_pyyaml(path)
         # Cargo must not leave a lock file or its results beside the sources.
         self.assertEqual({item.relative_to(self.source).as_posix()
                           for item in (self.source / 'rust').rglob('*') if item.is_file()},
