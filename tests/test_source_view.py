@@ -1,31 +1,89 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
+"""Test the source-view contract with the filter that Builder installs.
+
+Run these tests with an installed Builder, or build the filter in place first:
+python3 setup.py build_ext --inplace
+"""
+import gzip
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from karyo_builder.source_view import prepare_view
+from karyo_builder.source_view_filter import VARIABLE
 
 
+def select(program=None):
+    """Use the packaged filter or an explicit one, whatever the test run itself exports."""
+    environment={name:value for name,value in os.environ.items() if name!=VARIABLE}
+    if program is not None:
+        environment[VARIABLE]=str(program)
+    return patch.dict(os.environ,environment,clear=True)
+
+
+def completed_snapshot(root, archive, external=None, exclude='commercial'):
+    """Describe archive bytes like the snapshot stage and select a view of them."""
+    source=root/'snapshot';source.mkdir();(source/'source.tar.gz').write_bytes(archive)
+    data={'schema':1,'kind':'source-snapshot','build_ready':True,'source':{'url':'https://github.com/example/project.git','revision':'a'*40},
+          'external_symlinks':external or {},'source_date_epoch':0,'archive':{'file':'source.tar.gz','sha256':hashlib.sha256(archive).hexdigest(),'bytes':len(archive)}}
+    (source/'manifest.json').write_text(json.dumps(data))
+    return view_of(source,root,[exclude])
+
+
+def view_of(snapshot, root, exclude=('commercial',)):
+    recipe=root/'view.json';recipe.write_text(json.dumps({'schema':1,'snapshot_manifest_sha256':hashlib.sha256((snapshot/'manifest.json').read_bytes()).hexdigest(),
+                                                        'exclude_directories':list(exclude),'reason':'Select the open-source component'}))
+    return SimpleNamespace(recipe=recipe,snapshot=snapshot,output=root/'views')
+
+
+def expected_view(archive, directories=('commercial',)):
+    """Archive the retained members with tarfile, as the snapshot stage would.
+
+    Returns the compressed view, its manifest rows and the number of excluded
+    members, without using the filter or the code that verifies it.
+    """
+    packed, rows, excluded = io.BytesIO(), [], 0
+    with (tarfile.open(fileobj=io.BytesIO(archive)) as snapshot,
+          gzip.GzipFile(filename='', fileobj=packed, mode='wb', mtime=0) as zipped,
+          tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as view):
+        for member in snapshot:
+            path = member.name.removeprefix('./')
+            if any(f'{path}/'.startswith(f'{name}/') for name in directories):
+                excluded += 1
+                continue
+            data = snapshot.extractfile(member).read() if member.isfile() else b''
+            view.addfile(member, io.BytesIO(data))
+            row = {'path': path, 'mode': member.mode}
+            if member.isfile():
+                row |= {'kind': 'file', 'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+            else:
+                row |= {'kind': 'symlink', 'target': member.linkname} if member.issym() else {'kind': 'directory'}
+            rows.append(row)
+    return packed.getvalue(), rows, excluded
+
+
+@unittest.skipIf(os.name == 'nt', 'native filter process')
 class SourceViewTest(unittest.TestCase):
+    def setUp(self):
+        selection=select();selection.start();self.addCleanup(selection.stop)
+
     def inputs(self, root, *, links=(), external=None, files=(), exclude='commercial'):
-        source=root/'snapshot';source.mkdir();archive=source/'source.tar.gz'
-        with tarfile.open(archive, 'w:gz') as tar:
+        stream=io.BytesIO()
+        with tarfile.open(fileobj=stream, mode='w:gz') as tar:
             for name, target in links:
                 info=tarfile.TarInfo(name);info.type=tarfile.SYMTYPE;info.linkname=target;tar.addfile(info)
             for name, data in [('LICENSE', b'original license\n'), ('src/main.c', b'unchanged code\n'),
                                ('commercial/private.c', b'separate component\n'), ('commercial_extra/keep.c', b'keep\n'), *files]:
                 info=tarfile.TarInfo(name);info.size=len(data);info.mode=0o755 if name=='src/main.c' else 0o644;tar.addfile(info,io.BytesIO(data))
-        data={'schema':1,'kind':'source-snapshot','build_ready':True,'source':{'url':'https://github.com/example/project.git','revision':'a'*40},
-              'external_symlinks':external or {},'source_date_epoch':0,'archive':{'file':'source.tar.gz','sha256':hashlib.sha256(archive.read_bytes()).hexdigest(),'bytes':archive.stat().st_size}}
-        m=source/'manifest.json';m.write_text(json.dumps(data))
-        recipe=root/'view.json';recipe.write_text(json.dumps({'schema':1,'snapshot_manifest_sha256':hashlib.sha256(m.read_bytes()).hexdigest(),
-                                                            'exclude_directories':[exclude],'reason':'Select the open-source component'}))
-        return SimpleNamespace(recipe=recipe,snapshot=source,output=root/'views'),archive
+        args=completed_snapshot(root,stream.getvalue(),external,exclude)
+        return args,args.snapshot/'source.tar.gz'
 
     def test_explicit_view_preserves_retained_bytes_modes_and_original(self):
         with tempfile.TemporaryDirectory() as folder:

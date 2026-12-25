@@ -6,6 +6,8 @@ Debian 13 and Ubuntu 26.04 environments are validated separately. The edition/im
 YAML and full pipeline in the top-level roadmap are still design examples.
 
 The host needs Python 3.12+, Git and access to a running Docker engine.
+Installing Builder from a checkout also needs Cargo with Rust 1.85 or later and a
+few packaged crates; see [the source view stage](SOURCE_VIEW_STAGE.md#build-and-install).
 Build the supported environment explicitly with:
 
 ```sh
@@ -42,6 +44,8 @@ or the Docker socket, or enable build-stage networking. The container receives
 read-only source and runner inputs and one writable result directory.
 Default limits are two CPUs, 4 GiB memory and 512 processes. Builds require
 container-local root for packaging, without privileged mode or Linux capabilities.
+Rust components compile offline: both environments contain Cargo, the packaged
+crates and a Cargo configuration in `CARGO_HOME`, outside the source tree.
 
 CMake configures Release with tests enabled and an install prefix of /usr by default.
 CTest must pass and must discover tests before the selected component is

@@ -10,8 +10,10 @@ private configuration, personal paths or inappropriate product dependencies.
 Preserve supported behavior and regression coverage.
 
 Use Qt 6 and readable C++17 for desktop components. Builder's initial host CLI
-uses Python 3.12+ and the standard library. Add abstractions when a concrete
-caller needs them. Use isolated builds/GUI checks and native packaging tools.
+uses Python 3.12+ and the standard library. Its source view filter is a Rust
+program that must build offline with the compiler and crates of Debian 13. Add
+abstractions when a concrete caller needs them. Use isolated builds/GUI checks
+and native packaging tools.
 KaryoForge source is under a separate agent's ownership.
 
 The declarative distribution frontend uses PyYAML for bounded data parsing;

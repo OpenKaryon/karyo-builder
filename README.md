@@ -38,7 +38,8 @@ docker build -t karyo-builder:trixie environments/debian13
 # Optional standalone-DE compatibility target:
 docker build -t karyo-builder:ubuntu2604 environments/ubuntu2604
 python -m venv .venv
-# Activate .venv, then install this checkout.
+# Activate .venv, then install this checkout. This compiles the source view filter,
+# so prepare Cargo and its offline crates first, see docs/SOURCE_VIEW_STAGE.md.
 python -m pip install -e .
 karyo-builder package examples/ui-foundation.json --output out
 # One build/test pass for several components from the same source commit:

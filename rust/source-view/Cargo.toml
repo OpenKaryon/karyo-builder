@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "karyo-source-view"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Archive filter for Karyo Builder source views"
+repository = "https://github.com/OpenKaryon/karyo-builder"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Debian 13 packages all of these; docs/SOURCE_VIEW_STAGE.md builds them offline.
+[dependencies]
+flate2 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+# A wrapped size must stop the export instead of producing a wrong archive.
+[profile.release]
+overflow-checks = true

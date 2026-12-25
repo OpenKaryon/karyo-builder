@@ -1,19 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Export an explicit directory-filtered view without altering captured sources."""
-import copy
+"""Export an explicit directory-filtered view without altering captured sources.
+
+The native filter selects the members. This module checks its input, compresses
+its output, verifies the finished archive independently and publishes the view.
+"""
 from datetime import datetime, timezone
 import gzip
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
-import posixpath
 import re
 import tarfile
+from types import SimpleNamespace
 import uuid
 
 from . import __version__
 from .cli import sha256
 from .recipe import fields, text
+from .source_view_filter import run_filter, selected_filter
 
 
 def policy(path):
@@ -45,12 +49,18 @@ class HashReader:
         data = self.stream.read(size);self.digest.update(data);return data
 
 
-def check_links(links, external, excluded_by, matched, retained):
+def excluded(path, directories):
+    return any(path == name or path.startswith(name + '/') for name in directories)
+
+
+def check_links(retained, external, directories):
+    """Resolve every retained symlink within a view without these directories."""
+    links = {row['path']: row['target'] for row in retained if row['kind'] == 'symlink'}
     if not links:
         return
     # Git archives may omit directory entries. Dropping the last member of
     # such a directory also removes the target of any link to its parent.
-    vanished = {str(parent) for path in matched for parent in PurePosixPath(path).parents if parent.parts}
+    vanished = {str(parent) for path in directories for parent in PurePosixPath(path).parents if parent.parts}
     for row in retained:
         if not vanished:
             break
@@ -73,7 +83,7 @@ def check_links(links, external, excluded_by, matched, retained):
                     break
                 raise ValueError('A retained symlink escapes the snapshot: ' + name)
             resolved.append(part);current = '/'.join(resolved)
-            if current in vanished or excluded_by(current):
+            if current in vanished or excluded(current, directories):
                 raise ValueError('A retained symlink targets an excluded directory: ' + name)
             if current not in links:
                 continue
@@ -91,7 +101,43 @@ def check_links(links, external, excluded_by, matched, retained):
             resolved.pop();pending = target.split('/') + pending
 
 
+def read_view(view):
+    """List a finished view and hash the tar stream that tarfile writes for it."""
+    digest = hashlib.sha256();retained = []
+    with (tarfile.open(fileobj=view, mode='r:gz') as incoming,
+          tarfile.open(fileobj=SimpleNamespace(write=digest.update), mode='w|', format=tarfile.PAX_FORMAT) as rewritten):
+        for member in incoming:
+            row = {'path': member.name.removeprefix('./'), 'mode': member.mode}
+            if member.isfile():
+                reader = HashReader(incoming.extractfile(member));rewritten.addfile(member, reader)
+                row.update(kind='file', bytes=member.size, sha256=reader.digest.hexdigest())
+            else:
+                # Any other type keeps a row without a kind, which no report has.
+                rewritten.addfile(member)
+                if member.isdir():
+                    row['kind'] = 'directory'
+                elif member.issym():
+                    row.update(kind='symlink', target=member.linkname)
+            retained.append(row)
+    return retained, digest.hexdigest()
+
+
+def verify_view(view, retained, tar_sha256, external, directories):
+    """Check a finished view independently of the filter that wrote it.
+
+    Python must find exactly the reported members and write them back as the same
+    tar stream, so nothing can hide between or behind them. The policy is applied
+    again, because a filter could also report a forbidden view truthfully.
+    """
+    if read_view(view) != (retained, tar_sha256) or any(
+            row['path'].startswith('/') or '..' in row['path'].split('/') or excluded(row['path'], directories)
+            for row in retained):
+        raise RuntimeError('Python does not confirm the source view filter result')
+    check_links(retained, external, directories)
+
+
 def prepare_view(args):
+    program = selected_filter()
     spec, recipe_hash = policy(args.recipe)
     snapshot = Path(args.snapshot).resolve(strict=True)
     manifest_file = snapshot / 'manifest.json'
@@ -120,12 +166,6 @@ def prepare_view(args):
     output.mkdir(parents=True, exist_ok=True)
     job = datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ') + '-' + uuid.uuid4().hex[:8]
     stage = output / ('.partial-source-view-' + job);stage.mkdir()
-    matched = set();excluded = 0;retained = [];links = {}
-
-    def excluded_by(path):
-        return next((prefix for prefix in spec['exclude_directories']
-                     if path == prefix or path.startswith(prefix + '/')), None)
-
     try:
         destination = stage / 'source.tar.gz'
         with source.open('rb') as incoming_raw:
@@ -133,43 +173,24 @@ def prepare_view(args):
                 raise ValueError('Snapshot archive SHA256 changed')
             incoming_raw.seek(0)
             with destination.open('wb') as outgoing_raw, gzip.GzipFile(filename='', fileobj=outgoing_raw, mode='wb', mtime=0) as zipped:
-                with tarfile.open(fileobj=incoming_raw, mode='r:*') as incoming, tarfile.open(fileobj=zipped, mode='w|', format=tarfile.PAX_FORMAT) as outgoing:
-                    for member in incoming:
-                        path = member.name.removeprefix('./')
-                        if PurePosixPath(path).is_absolute() or '..' in PurePosixPath(path).parts:
-                            raise ValueError('Snapshot contains a non-relative member')
-                        prefix = excluded_by(path)
-                        if prefix is not None:
-                            matched.add(prefix);excluded += 1;continue
-                        info = copy.copy(member)
-                        row = {'path': path, 'mode': member.mode}
-                        if member.isfile():
-                            reader = HashReader(incoming.extractfile(member));outgoing.addfile(info, reader)
-                            row.update(kind='file', bytes=member.size, sha256=reader.digest.hexdigest())
-                        elif member.isdir():
-                            outgoing.addfile(info);row['kind'] = 'directory'
-                        elif member.issym():
-                            links[posixpath.normpath(path)] = member.linkname
-                            outgoing.addfile(info);row.update(kind='symlink', target=member.linkname)
-                        else:
-                            raise ValueError('Unsupported source snapshot member type')
-                        retained.append(row)
-            # Links may refer to later members, so check the complete table.
-            check_links(links, external, excluded_by, matched, retained)
+                matched, excluded_members, retained, tar_sha256, filter_record = run_filter(
+                    program, incoming_raw, zipped, archive_info, spec['exclude_directories'], external)
             incoming_raw.seek(0)
             if hashlib.file_digest(incoming_raw, 'sha256').hexdigest() != archive_info['sha256']:
                 raise ValueError('Snapshot source changed while preparing its view')
         if matched != set(spec['exclude_directories']):
             raise ValueError('An excluded directory did not match the selected snapshot')
+        with destination.open('rb') as view:
+            verify_view(view, retained, tar_sha256, external, spec['exclude_directories'])
         if sha256(manifest_file) != spec['snapshot_manifest_sha256']:
             raise ValueError('Snapshot manifest changed while preparing its view')
         manifest = {'schema': 1, 'kind': 'source-view', 'builder_version': __version__,
                     'source': original['source'], 'source_date_epoch': original['source_date_epoch'],
                     'snapshot_manifest_sha256': spec['snapshot_manifest_sha256'], 'original_archive': archive_info,
-                    'recipe_sha256': recipe_hash, 'policy': spec, 'excluded_members': excluded,
+                    'recipe_sha256': recipe_hash, 'policy': spec, 'excluded_members': excluded_members,
                     'retained_members': retained, 'archive': {'file': destination.name, 'sha256': sha256(destination), 'bytes': destination.stat().st_size},
                     'validation': {'source_bytes_unchanged': True, 'build_execution': 'not-run', 'license_verdict': 'not-evaluated'},
-                    'exporter_sha256': sha256(Path(__file__))}
+                    'exporter_sha256': sha256(Path(__file__)), 'archive_filter': filter_record}
         (stage / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n', encoding='utf-8')
         (stage / 'SHA256SUMS').write_text(manifest['archive']['sha256'] + '  source.tar.gz\n', encoding='utf-8')
         final = output / ('karyo-source-view-' + job);stage.rename(final)

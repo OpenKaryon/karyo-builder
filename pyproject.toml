@@ -1,4 +1,5 @@
 [build-system]
+# setup.py also needs Cargo with offline crates, see docs/SOURCE_VIEW_STAGE.md.
 requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
 
