@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+[package]
+name = "karyo-apt-index"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+description = "Unsigned APT index runner of the Karyo Builder repository SDK"
+repository = "https://github.com/OpenKaryon/karyo-builder"
+license = "GPL-3.0-or-later"
+publish = false
+
+# Debian 13 packages all of these; the Dockerfile beside this file builds them offline.
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+overflow-checks = true
