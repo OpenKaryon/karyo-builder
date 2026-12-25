@@ -4,9 +4,9 @@
 //! `load_yaml` works on bytes on every platform. `read_yaml` also captures the file
 //! and needs Unix.
 //!
-//! The sibling crate `recipe-model` depends on this one to validate raw documents.
-//! The production CLI still uses the Python loader. README.md describes what a switch
-//! needs.
+//! The sibling crate `recipe-model` depends on this one. Its program `karyo-recipe`
+//! reads every distribution recipe for Builder on Linux, without a fallback to Python.
+//! The Python loader still reads secrets and is the reference for the comparison tests.
 mod directive;
 mod error;
 #[cfg(unix)]

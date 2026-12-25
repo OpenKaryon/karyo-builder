@@ -28,13 +28,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends libutf8proc-dev
 RUN apt-get update && apt-get install -y --no-install-recommends 7zip 7zip-rar libarchive-tools \
     && rm -rf /var/lib/apt/lists/*
 
-# Karyo DE and the source view filter of Builder need Rust 1.85 or later and
+# Karyo DE and the Rust programs of Builder need Rust 1.85 or later and
 # compile offline against distribution crates. DE supports the rustix release of each
 # base, 1.1 here. CARGO_HOME stays outside every source tree.
 ENV CARGO_HOME=/opt/karyo-cargo
 RUN apt-get update && apt-get install -y --no-install-recommends \
     cargo rustc librust-regex-syntax-dev librust-rustix-dev librust-sha2-dev librust-x11rb-dev \
     librust-flate2-dev librust-serde-dev librust-serde-derive-dev librust-serde-json-dev \
+    librust-libc-dev librust-yaml-rust2-dev \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p "$CARGO_HOME" \
     && printf '%s\n' '[source.crates-io]' 'replace-with = "debian"' '' \

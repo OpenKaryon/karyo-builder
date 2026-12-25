@@ -10,14 +10,16 @@ private configuration, personal paths or inappropriate product dependencies.
 Preserve supported behavior and regression coverage.
 
 Use Qt 6 and readable C++17 for desktop components. Builder's initial host CLI
-uses Python 3.12+ and the standard library. Its source view filter is a Rust
-program that must build offline with the compiler and crates of Debian 13. Add
+uses Python 3.12+ and the standard library. Its source view filter and its
+distribution recipe reader, `karyo-recipe`, are Rust programs that must build
+offline with the compiler and crates of Debian 13 and Ubuntu 26.04. Add
 abstractions when a concrete caller needs them. Use isolated builds/GUI checks
 and native packaging tools.
 KaryoForge source is under a separate agent's ownership.
 
-The declarative distribution frontend uses PyYAML for bounded data parsing;
-its upstream MIT license remains unchanged. Keep provider declarations and
+The declarative distribution frontend reads recipes with `karyo-recipe` on Linux,
+without a fallback to Python. It uses PyYAML for bounded parsing of secrets and
+as the reference in tests; its upstream MIT license remains unchanged. Keep provider declarations and
 private configuration outside the generic implementation and examples.
 
 Commits use an English subject, two substantive English paragraphs explaining

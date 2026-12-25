@@ -26,7 +26,8 @@ strict structural validation without downloading, installing or signing anything
 `karyo-builder plan distro.yaml --output /srv/work/plan.json` can retain a new
 0600 JSON plan; its file values and public-key bodies are redacted. Default stdout
 contains only counts. This initial plan explicitly records `base_resolved: false`:
-it is not a package lock or a completed native build.
+it is not a package lock or a completed native build. Validation comes first, and
+an existing plan file is never replaced.
 
 `karyo-builder fetch distro.yaml --output /srv/work/inputs --cache /srv/cache/debs`
 runs as root in the separate Linux build environment. It resolves the base ref
@@ -116,6 +117,39 @@ confidential classification are bound to preflight and cannot change mid-job.
 Workflow-order tests replace the image stage: this frontend's development checks
 do not construct an ISO or claim image/installer acceptance.
 
+## Recipe program
+
+All of these commands read and validate the recipe with `karyo-recipe`, a Linux
+program built from [`rust/recipe-model`](RECIPE_MODEL.md) and installed inside the
+Python package. In a checkout, `python3 setup.py build_ext --inplace` puts it
+there. Builder runs only this file: neither `PATH` nor a variable selects another
+one, and nothing falls back to Python if it is missing or fails.
+
+`validate` and `plan` print the summary of the program. Builder accepts only the
+exact documented line of counts and discards any other output, also if the program
+reports success. The other commands receive
+the normalized recipe together with the exact bytes that were validated, so the
+recorded digest always belongs to that recipe. This data passes through an unnamed
+socket between the two processes, never through arguments, variables, temporary
+files or logs. The program refuses to write it anywhere else. Builder limits its
+size and waits at most two minutes.
+
+A recipe that breaks a rule is reported with a fixed message, which contains
+positions but no values or paths. Every other failure is reported as `distribution
+input or output is unavailable`. If the selected files are accessible, check that
+the installation contains `karyo-recipe`.
+
+`karyo_builder/distribution_recipe.py` keeps the Python validation only as a
+reference for tests. `tests/test_native_recipe_cli.py` compares the output, plans,
+messages and loaded recipes with it. Both refuse the same recipes in the following
+cases, but the message of the program differs deliberately:
+
+| Cause | Message | Reason |
+| --- | --- | --- |
+| An integer of more than 4300 digits | `YAML integer exceeds its limit` | Python suggests raising a limit of its interpreter, which does not affect the program |
+| More than 50000 YAML tokens | `YAML input exceeds its token limit` | Python reports unsupported aliases, anchors or tags instead |
+| A URL that cannot be split | `Distribution URL is malformed` | Python can quote the URL, including a password |
+
 ## Fields
 
 - `schema: 1`; `confidential` defaults to true.
@@ -153,7 +187,8 @@ do not construct an ISO or claim image/installer acceptance.
 Unknown fields, duplicate mappings/IDs/destinations, conflicting package versions,
 unsupported policy combinations and links to undeclared workspaces are rejected.
 The YAML parser also rejects anchors, aliases and explicit object tags; errors
-omit values. PyYAML >=6.0.2,<7 is the only added host parser dependency; its upstream
+omit values. PyYAML >=6.0.2,<7 still parses the separate secrets file and serves the
+reference validation in tests; `validate` and `plan` do not import it. Its upstream
 MIT license remains unchanged. Runtime application consumes generated data, not YAML.
 
 Package installation is system-wide. Per-workspace selections define the union

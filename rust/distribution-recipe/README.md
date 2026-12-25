@@ -1,10 +1,13 @@
 # Distribution recipe YAML
 
 This crate reads bounded, data-only YAML in Rust. The sibling crate
-[`recipe-model`](../recipe-model) depends on it to validate raw recipe documents. It is
-meant to replace `load_yaml` and `read_yaml` in `src/karyo_builder/configuration_yaml.py`,
-but the production CLI still reads all configuration with Python, and no package contains
-this crate. The section "Before a switch" lists what is still needed.
+[`recipe-model`](../recipe-model) depends on it to validate raw recipe documents. Its
+program `karyo-recipe` is installed with Builder and reads the distribution recipe for
+every command on Linux that takes one; see [the recipe model](../../docs/RECIPE_MODEL.md).
+
+Python still parses the command line and runs the build. `load_yaml` and `read_yaml` in
+`src/karyo_builder/configuration_yaml.py` still read secrets with PyYAML. For recipes they
+are only the reference of the comparison tests: no command falls back to them.
 
 ## API
 
@@ -91,10 +94,10 @@ Two details differ in the kind of refusal, but not in the result:
 `%TAG` and reserved directives are checked and then ignored, as in PyYAML. A tag remains
 an error, even if a directive declares its handle.
 
-## Before a switch
+## Before a release
 
 Run the comparison on Debian 13 and Ubuntu 26.04, which package different versions of
-yaml-rust2 and PyYAML. Treat every mismatch as a gap that blocks the switch. Do not remove
+yaml-rust2 and PyYAML. Treat every mismatch as a gap that blocks the release. Do not remove
 its test, and do not fall back to another parser at run time.
 
 ## Tests

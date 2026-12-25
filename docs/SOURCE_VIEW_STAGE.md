@@ -60,15 +60,16 @@ this entry were exported by an earlier version of Builder in Python.
 
 ### Build and install
 
-An installation from a checkout or sdist compiles the program with Cargo and Rust
-1.85 or later. Cargo works offline, so the crates must already be available.
-Debian 13 packages all of them. They keep their upstream MIT or Apache-2.0 licenses
-and are not copied into this repository. One configuration file outside the
-checkout selects them:
+An installation from a checkout or sdist compiles this program and the
+[recipe program](RECIPE_MODEL.md) with Cargo and Rust 1.85 or later. Cargo works
+offline, so the crates must already be available. Debian 13 packages all of them.
+They keep their upstream MIT or Apache-2.0 licenses and are not copied into this
+repository. One configuration file outside the checkout selects them:
 
 ```sh
-apt-get install cargo python3-venv librust-flate2-dev librust-serde-dev \
-  librust-serde-derive-dev librust-serde-json-dev librust-sha2-dev
+apt-get install cargo python3-venv librust-flate2-dev librust-libc-dev \
+  librust-serde-dev librust-serde-derive-dev librust-serde-json-dev \
+  librust-sha2-dev librust-yaml-rust2-dev
 export CARGO_HOME=/var/tmp/karyo-cargo
 mkdir -p "$CARGO_HOME"
 cat > "$CARGO_HOME/config.toml" <<'EOF'
@@ -84,16 +85,19 @@ python3 -m venv .venv
 
 pip may still download setuptools and PyYAML. The images from
 `environments/debian13` and `environments/ubuntu2604` already contain Cargo, the
-crates and this configuration.
+crates and this configuration. Rebuild older images, which lack `yaml-rust2`.
 
-The build leaves the crate unchanged. Intermediate files go to `build/`, and those
-of Cargo to `CARGO_TARGET_DIR` if it is set. A wheel contains the finished program and
+The build leaves the crates unchanged. Intermediate files go to `build/`, and those
+of Cargo to `CARGO_TARGET_DIR` if it is set. A wheel contains the finished programs and
 needs neither Cargo nor the crates. Its tag names the platform, for example
 `py3-none-linux_x86_64`, but not the C library, so use a wheel on the distribution
-release that built it. An editable install puts the program into
-`src/karyo_builder/`. Repeat the installation after changing the crate, and do not
-commit that file. The crate needs Unix. On other hosts, Builder installs without
-the program and only this stage is unavailable.
+release that built it. An editable install puts the programs into
+`src/karyo_builder/`. Repeat the installation after changing a crate, and do not
+commit those files.
+
+Install and run Builder on Linux; Debian 13 and Ubuntu 26.04 are the tested hosts. The
+programs do not build without Unix. An installation on such a host lacks them, and this
+stage and all commands that read a distribution YAML are unavailable there.
 
 ### Select another program
 
@@ -134,9 +138,9 @@ The JSON report is written last, after a complete view. Exit status 65 means a
 refused snapshot, 64 an unsupported request and 74 an input or output error.
 Any incompatible change needs a new schema number in the program and its adapter.
 
-Run the tests in the build environment above, with `git`, `python3-pip` and
-`python3-setuptools` installed and in a writable checkout. The first command puts
-the program into the checkout, like an editable install:
+Run the tests in the build environment above, with `git`, `python3-pip`,
+`python3-setuptools` and `python3-yaml` installed and in a writable checkout. The
+first command puts both programs into the checkout, like an editable install:
 
 ```sh
 python3 setup.py build_ext --inplace
@@ -157,6 +161,6 @@ paired exclusion of a tree with linked, long and Unicode paths, header limits fo
 names, targets, owners and times, and block and record boundaries. It also covers
 the refusal of unsupported input and, with a shell stand-in, failed processes and
 untrue reports. `test_packaging.py` builds the sdist, the wheel and an editable
-install without network access and exports views with the results. It is skipped if
-pip, setuptools or Cargo is absent. `cargo test` creates
+install without network access, then exports views and reads a distribution recipe
+with the results. It is skipped if pip, setuptools or Cargo is absent. `cargo test` creates
 `rust/source-view/Cargo.lock`, which builds of Builder ignore.

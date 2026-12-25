@@ -1,9 +1,40 @@
-# Rust recipe model, third stage
+# Rust recipe model, fourth stage
 
-`rust/recipe-model` is a native validation of the
+`rust/recipe-model` is the native validation of the
 [distribution recipe](DISTRIBUTION_YAML.md), schema 1. It checks every section of a
-recipe and turns it into typed values. No Builder command uses it yet:
-`karyo_builder/distribution_recipe.py` still validates every recipe in production.
+recipe and turns it into typed values. Its program `karyo-recipe` reads the recipe for
+`validate`, `plan`, `fetch`, `prepare`, `build` and `export-seeds`.
+
+Python still parses the command line, reads secrets with PyYAML and runs the build. Its
+own validation in `karyo_builder/distribution_recipe.py` remains only for the comparisons
+below and never replaces the program.
+
+## The installed program
+
+Every installation on Linux contains `karyo-recipe` beside the Python modules, built as
+described for the [source view stage](SOURCE_VIEW_STAGE.md#build-and-install). Builder
+runs only this file. No variable or option selects another one, and `PATH` is not
+searched. If the program is missing or fails, the command fails. Install Builder again
+in that case.
+
+The program is an internal helper, and its arguments can change with any version:
+
+| Arguments | Result |
+| --- | --- |
+| `validate PATH` | the summary with counts as one JSON line |
+| `plan PATH [OUTPUT_PATH]` | the same summary, and optionally a new redacted plan file with mode 0600 |
+| `capture PATH` | the recipe itself, for Builder only |
+
+Every failure has exit status 1 and one line on standard error. The line contains fixed
+text and list positions, never a path or a value from the recipe.
+
+`capture` passes on confidential data. It therefore writes only to an anonymous Unix
+socket pair, which Builder creates for the process, and refuses a terminal, file or
+pipe. The answer is the length of the original file as four bytes in big-endian order, the
+exact bytes of the file, and the normalized recipe as compact JSON up to the end of the
+stream. Builder accepts it only if the process also succeeded. Both parts come from one
+read of the file, so a later change of the file cannot separate them. Recipe data never
+appears in arguments, environment variables or logs.
 
 ## Scope
 
@@ -41,12 +72,10 @@ which limits size and nesting, rejects duplicate keys and accepts only finite nu
 It then applies the rules of this model. Use it for recipes. `ExactJson` is the type
 that keeps the embedded JSON.
 
-The function takes bytes, not a path. In Python, `read_yaml` checks and captures a file
-and returns `(value, raw)`; `load_distribution` passes the same `raw` on. A caller that
-connects the two must give exactly these bytes to `validate_document`, for example
-through standard input of a helper. It must not open the path again, because the file
-could have changed since the checks, and must not serialize `value` instead. No such
-connection exists yet, and the production CLI is unchanged.
+The function takes bytes, not a path. `read_yaml` of the YAML crate checks and captures a
+file and returns its exact bytes. A caller must give these bytes to `validate_document`.
+It must not open the path again, because the file could have changed since the checks,
+and must not serialize the parsed value instead.
 
 `validate_partial` applies the same rules to plain data and knows neither YAML nor JSON
 syntax. Its caller has to enforce those limits. By default, `serde_json` turns integers
@@ -56,7 +85,8 @@ not install files from this result if the data came from the text of a recipe. T
 `arbitrary_precision` feature of serde_json stays off, because it represents numbers as
 mappings with a special key, which input could contain as well.
 
-Neither function opens a file, resolves a secret, runs a command or uses a network.
+Neither function opens a file, resolves a secret, runs a command or uses a network. Only
+the program opens files: the recipe and, for `plan`, the new output.
 
 ## Repository URLs and keys
 
@@ -100,9 +130,9 @@ already differs in this way between Debian 13 and Ubuntu 26.04.
 
 Use the build environment of the
 [source view stage](SOURCE_VIEW_STAGE.md#build-and-install): Cargo with Rust 1.85 or
-later, the packaged `serde`, `serde_json` and `yaml-rust2` crates, and `CARGO_HOME` with
-the offline configuration. The Python tests also need PyYAML (`python3-yaml`), because
-Builder's validation imports it.
+later, the packaged `libc`, `serde`, `serde_json` and `yaml-rust2` crates, and
+`CARGO_HOME` with the offline configuration. The Python tests also need PyYAML
+(`python3-yaml`), because Python's validation imports it.
 
 ```sh
 export CARGO_HOME=/var/tmp/karyo-cargo CARGO_TARGET_DIR=/var/tmp/karyo-target
@@ -126,5 +156,14 @@ placeholders, and nothing connects to a network. `test_recipe_files.py` covers t
 `files` section in more detail.
 
 The driver `examples/validate.rs` exists only for these tests. It reads JSON lines from
-standard input, takes no arguments and does not repeat rejected input. It is not
-installed, and the crate is not part of Builder's sdist or wheel.
+standard input, takes no arguments and does not repeat rejected input. The sdist contains
+its source with the rest of both crates, but no installation contains the driver.
+
+`test_packaging.py` runs `validate`, `plan` and the internal loading of a recipe from an
+installed wheel and an editable install, and compares the results with Python. It also
+removes the program and replaces it with a failing one. A working copy on `PATH` must not
+help in either case.
+
+`test_recipe.py` and the `test_distribution_*.py` files also run commands that read a
+recipe. In a checkout, put the program beside the modules first, with
+`python3 setup.py build_ext --inplace` or an editable install.

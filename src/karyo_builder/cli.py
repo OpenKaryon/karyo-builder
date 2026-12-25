@@ -460,19 +460,9 @@ def main():
             print(json.dumps(result))
             return 0
         if args.stage in ("validate", "plan"):
-            from .distribution_recipe import load_distribution, summary
-            value, _ = load_distribution(args.configuration)
-            if args.stage == "plan" and args.output is not None:
-                for item in value['files']:
-                    item['value'] = {'redacted': True}
-                for row in value['repositories']:
-                    row['key'] = {'fingerprint':row['key']['fingerprint']}
-                destination = Path(args.output)
-                descriptor = os.open(destination, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                with os.fdopen(descriptor, 'w') as stream:
-                    json.dump({'kind':'distribution-plan','base_resolved':False,'configuration':value},stream,indent=2)
-                    stream.write('\n')
-            print(json.dumps({'status':'valid', **summary(value)}))
+            from .native_recipe import report
+            output = [args.output] if args.stage == "plan" and args.output is not None else []
+            sys.stdout.write(report(args.stage, args.configuration, *output))
             return 0
         if args.stage == "repository-fetch":
             from .apt_sources import Catalog, capture

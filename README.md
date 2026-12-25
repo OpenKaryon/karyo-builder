@@ -18,6 +18,8 @@ exports explicitly selected directory boundaries without changing retained sourc
 bytes or the original snapshot; it does not infer licensing or run a build.
 See [the package-stage contract](docs/PACKAGE_STAGE.md) and
 [reviewed migration inventory](docs/MIGRATION.md).
+A native [recipe program](docs/RECIPE_MODEL.md) checks the
+[distribution YAML](docs/DISTRIBUTION_YAML.md) for every command that reads one.
 
 A separate [repository stage](docs/REPOSITORY_STAGE.md) prepares exact local
 binary/source inputs with native reprepro and signs snapshots through an
@@ -38,8 +40,8 @@ docker build -t karyo-builder:trixie environments/debian13
 # Optional standalone-DE compatibility target:
 docker build -t karyo-builder:ubuntu2604 environments/ubuntu2604
 python -m venv .venv
-# Activate .venv, then install this checkout. This compiles the source view filter,
-# so prepare Cargo and its offline crates first, see docs/SOURCE_VIEW_STAGE.md.
+# Activate .venv, then install this checkout on Linux. This compiles two Rust
+# programs, so prepare Cargo and its offline crates first, see docs/SOURCE_VIEW_STAGE.md.
 python -m pip install -e .
 karyo-builder package examples/ui-foundation.json --output out
 # One build/test pass for several components from the same source commit:

@@ -1,5 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Versioned declarative distribution input, independent of private presets."""
+"""Versioned declarative distribution input, independent of private presets.
+
+Commands get every recipe from load_distribution, which runs the packaged Rust
+program. parse_distribution, validate_distribution and summary are the reference
+that tests compare it with. No command may use them, not even if the program fails.
+"""
 import copy
 import base64
 import binascii
@@ -9,7 +14,7 @@ import re
 import unicodedata
 from urllib.parse import urlsplit
 
-from .configuration_yaml import load_yaml, read_yaml
+from .native_recipe import capture
 
 PACKAGE = re.compile(r'[a-z0-9][a-z0-9+.-]+(?::(?:amd64|i386))?(?:=[A-Za-z0-9.+:~_-]+)?')
 ID = re.compile(r'[a-z][a-z0-9_-]{0,30}')
@@ -117,12 +122,14 @@ def application_role(user, workspace):
 
 
 def parse_distribution(raw):
+    # Only this reference needs PyYAML, so loading a recipe must not import it.
+    from .configuration_yaml import load_yaml
     return validate_distribution(load_yaml(raw))
 
 
 def load_distribution(path):
-    value, raw = read_yaml(path)
-    return validate_distribution(value), raw
+    """Return the normalized recipe and the exact bytes of its file."""
+    return capture(path)
 
 
 def validate_distribution(data):
@@ -368,7 +375,7 @@ def validate_distribution(data):
 
 
 def summary(value):
-    """Default CLI output includes counts, never private composition or file data."""
+    """The CLI prints counts, never private composition or file data."""
     return {'schema':1,'confidential':value['confidential'],'users':len(value['users']),
             'workspaces':sum(len(user['workspaces']) for user in value['users']),
             'desktops':sum(len(workspace['desktops']) for user in value['users'] for workspace in user['workspaces']),
