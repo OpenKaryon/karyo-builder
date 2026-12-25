@@ -11,6 +11,8 @@
 //! karyo-recipe compile-tree STAGE
 //! karyo-recipe export-tree PATH SECRETS_PATH STAGE
 //! karyo-recipe publish-tree STAGE DESTINATION
+//! karyo-recipe temporary OPERATION...
+//! karyo-recipe build-flow WORKSPACE OUTPUT WORK_ROOT GNUPG_HOME
 //! ```
 //!
 //! All arguments are positional, so a path may begin with a dash. `validate` and
@@ -31,6 +33,10 @@
 //! and `publish-tree` gives such a directory its final name. The modules `plans` and
 //! `publish` describe them.
 //!
+//! `temporary` creates temporary directories, and `build-flow` decides about the order and
+//! the results of the stages of one distribution build. The modules `temporary` and `build`
+//! describe their protocols.
+//!
 //! Every failure has the status 1 and one line of fixed text on standard error. It
 //! contains no path and no value of the recipe or the secrets.
 use std::env;
@@ -50,6 +56,8 @@ use karyo_recipe_model::{
 };
 
 // The default place is src/bin, where Cargo takes every file for another program.
+#[path = "karyo-recipe/build.rs"]
+mod build;
 #[path = "karyo-recipe/inputs.rs"]
 mod inputs;
 #[path = "karyo-recipe/plans.rs"]
@@ -58,6 +66,8 @@ mod plans;
 mod publish;
 #[path = "karyo-recipe/secrets.rs"]
 mod secrets;
+#[path = "karyo-recipe/temporary.rs"]
+mod temporary;
 
 const UNAVAILABLE: &str =
     "distribution input or output is unavailable; check the selected local files";
@@ -127,6 +137,12 @@ fn run(arguments: &[OsString]) -> Result<(), Failure> {
         }
         [operation, rest @ ..] if operation == "export-tree" || operation == "publish-tree" => {
             publish::run(operation, rest, anonymous_socket()?)
+        }
+        [operation, rest @ ..] if operation == "temporary" => {
+            temporary::run(rest, anonymous_socket()?)
+        }
+        [operation, rest @ ..] if operation == "build-flow" => {
+            build::run(rest, anonymous_socket()?)
         }
         _ => Err(Failure::new(ARGUMENTS)),
     }
