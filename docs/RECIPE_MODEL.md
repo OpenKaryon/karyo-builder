@@ -1,34 +1,62 @@
-# Rust recipe model, second stage
+# Rust recipe model, third stage
 
-`rust/recipe-model` is the beginning of a native validation of the
-[distribution recipe](DISTRIBUTION_YAML.md), schema 1. It checks most of the
-recipe and turns that part into typed values. No Builder command uses it yet:
-`karyo_builder/distribution_recipe.py` still validates every recipe completely.
+`rust/recipe-model` is a native validation of the
+[distribution recipe](DISTRIBUTION_YAML.md), schema 1. It checks every section of a
+recipe and turns it into typed values. No Builder command uses it yet:
+`karyo_builder/distribution_recipe.py` still validates every recipe in production.
 
 ## Scope
 
-| Input | Checked in Rust |
+| Input | Rules |
 | --- | --- |
-| Top level: known fields, `schema`, `confidential` | yes |
-| `system`, including the path or URL of the base repository | yes |
-| `packages`: selectors, local directory and snapshots | yes |
-| `repositories`: endpoints, scopes, public keys, source files and keyrings | yes |
-| Relationships of repositories: distinct identifiers, one owner per package, distinct and unreserved file names | yes |
-| `users`: identifiers, labels, accounts, workspaces, protection policies, applications, desktops and VPN chains | yes |
-| Relationships of users: one installer, distinct identifiers and accounts, derived account names, system accounts, one workstation per user, 32 workspaces in total | yes |
-| `files`: destinations and data sources | yes |
-| Conflicting versions of one package in `packages`, `applications` and `extensions` | yes |
-| Everything else in `extensions` and `output` | no |
+| Top level | known fields, `schema`, `confidential` |
+| `system` | all fields, including the path or URL of the base repository |
+| `packages` | selectors, local directory and snapshots |
+| `repositories` | endpoints, scopes, public keys, source files and keyrings; distinct identifiers, one owner per package, distinct and unreserved file names |
+| `users` | identifiers, labels, accounts, workspaces, protection policies, applications, desktops and VPN chains; one installer, distinct identifiers and accounts, derived account names, system accounts, one workstation per user, 32 workspaces in total |
+| `files` | destinations and data sources |
+| `extensions` | declared workspace, package selector, handler name, input that `files` provisions in the same workspace; one use of a handler per workspace, 128 entries |
+| `output` | optional signing key, a complete fingerprint of 40 uppercase hexadecimal digits |
+| Versions | one version of each package in `packages`, `applications` and `extensions` |
 
-The function is called `validate_partial`, and the constant `UNCHECKED` lists the
-sections of the last row. The result, `PartialDistribution`, holds only checked
-values, so unchecked sections are absent. Success therefore does not mean that a
-recipe is valid. Do not build from this result while `UNCHECKED` has entries.
+An absent `extensions` section becomes an empty list, and an absent `output` section
+an empty mapping. A handler is only a name: the model neither looks it up nor runs it.
+It also does not check that the package contains the handler, or that a signing key
+exists.
 
-An extension takes part in the version comparison if it has exactly the known fields
-and a valid package selector. Others are skipped. For a recipe with an invalid
-extension or output, the Rust model can thus succeed or report a version conflict
-where Python reports the invalid section.
+The result is called `PartialDistribution`, and the constant `UNCHECKED` lists the
+sections without a check. Both names come from earlier stages. The list is now empty.
+The serialized result equals the complete normalized value of Python, including
+`schema: 1`, and is itself a valid recipe.
+
+## Two entry points
+
+| Function | Input | Numbers in embedded JSON |
+| --- | --- | --- |
+| `validate_document` | the bytes of a recipe | exact |
+| `validate_partial` | a `serde_json::Value` that a parser has already built | as far as `Value` holds them |
+
+`validate_document` reads the text with the [YAML crate](../rust/distribution-recipe/README.md),
+which limits size and nesting, rejects duplicate keys and accepts only finite numbers.
+It then applies the rules of this model. Use it for recipes. `ExactJson` is the type
+that keeps the embedded JSON.
+
+The function takes bytes, not a path. In Python, `read_yaml` checks and captures a file
+and returns `(value, raw)`; `load_distribution` passes the same `raw` on. A caller that
+connects the two must give exactly these bytes to `validate_document`, for example
+through standard input of a helper. It must not open the path again, because the file
+could have changed since the checks, and must not serialize `value` instead. No such
+connection exists yet, and the production CLI is unchanged.
+
+`validate_partial` applies the same rules to plain data and knows neither YAML nor JSON
+syntax. Its caller has to enforce those limits. By default, `serde_json` turns integers
+beyond 64 bits into floats, and the original number is lost before the model runs, so
+the model cannot report the change. This matters only to embedded JSON in `files`: do
+not install files from this result if the data came from the text of a recipe. The
+`arbitrary_precision` feature of serde_json stays off, because it represents numbers as
+mappings with a special key, which input could contain as well.
+
+Neither function opens a file, resolves a secret, runs a command or uses a network.
 
 ## Repository URLs and keys
 
@@ -46,20 +74,12 @@ the beginning of armored text, and the encoding and first packet tag of a binary
 The base64 rules are those of the strict mode in Python 3.13 and later. Nothing is
 fetched, and no key is compared with its fingerprint or hash.
 
-## Input and errors
+## Errors
 
-The input is a `serde_json::Value`, used as plain data. The crate reads no files and
-knows neither YAML nor JSON syntax. A parser has to enforce limits on size and
-nesting, reject duplicate keys and accept only finite numbers before it calls the
-model. Numbers beyond 64 bits lose precision in this type. That matters only to
-embedded JSON in `files`, and needs a decision before a command uses the model. The
-`arbitrary_precision` feature of serde_json stays off, because it represents numbers
-as mappings with a special key, which input could contain as well.
-
-Messages are those of the Python validation, and the first error is the same one.
-There is one deliberate exception: if `urlsplit` itself fails, its message can quote
-the URL with a password. The Rust model reports `Distribution URL is malformed` for
-all of these failures.
+Messages of the rules are those of the Python validation, and the first error is the
+same one. There is one deliberate exception: if `urlsplit` itself fails, its message can
+quote the URL with a password. The Rust model reports `Distribution URL is malformed`
+for all of these failures.
 
 `Error` has room only for fixed text and list positions, so it cannot repeat a value
 or an unknown key. Types with recipe data have no `Debug` implementation. They can be
@@ -80,28 +100,31 @@ already differs in this way between Debian 13 and Ubuntu 26.04.
 
 Use the build environment of the
 [source view stage](SOURCE_VIEW_STAGE.md#build-and-install): Cargo with Rust 1.85 or
-later, the packaged `serde` and `serde_json` crates, and `CARGO_HOME` with the offline
-configuration. The Python test also needs PyYAML (`python3-yaml`), because Builder's
-validation imports it.
+later, the packaged `serde`, `serde_json` and `yaml-rust2` crates, and `CARGO_HOME` with
+the offline configuration. The Python tests also need PyYAML (`python3-yaml`), because
+Builder's validation imports it.
 
 ```sh
 export CARGO_HOME=/var/tmp/karyo-cargo CARGO_TARGET_DIR=/var/tmp/karyo-target
-PYTHONPATH=src python3 -m unittest discover -s tests -p test_recipe_model.py -v
+PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_recipe_*.py' -v
 cargo test --offline --manifest-path rust/recipe-model/Cargo.toml
 ```
 
-The images from `environments/` already set `CARGO_HOME`; keep their value. The
-Python test copies the crate before building it. `cargo test` instead creates
-`rust/recipe-model/Cargo.lock`, which must not be committed.
+The images from `environments/` already set `CARGO_HOME`; keep their value. The model
+depends on `rust/distribution-recipe` through a relative path, so the Python tests copy
+both crates side by side before building. `cargo test` instead creates
+`rust/recipe-model/Cargo.lock`, which must not be committed. Without Cargo, the
+comparisons are skipped, and a skipped comparison is no evidence of parity.
 
 `test_recipe_model.py` gives the same synthetic recipes to both validations and
-compares messages or normalized values. It replaces, removes and duplicates every
-checked field, combines two errors to compare their order, and covers text and list
-limits, account and repository collisions, URLs, keys, version conflicts and character
-categories. It replaces Python's `urlsplit` messages with the fixed one before
-comparing. It also requires that each entry of `UNCHECKED` is reported for a recipe
-that Python rejects. The keys are placeholders, and nothing connects to a network.
+compares messages or complete normalized values. It replaces, removes and duplicates
+every field, combines two errors to compare their order, and covers text and list
+limits, account and repository collisions, URLs, keys, extensions, signing
+fingerprints, version conflicts and character categories. It replaces Python's
+`urlsplit` messages with the fixed one before comparing. The keys and fingerprints are
+placeholders, and nothing connects to a network. `test_recipe_files.py` covers the
+`files` section in more detail.
 
-The driver `examples/validate.rs` exists only for this test. It reads JSON lines from
+The driver `examples/validate.rs` exists only for these tests. It reads JSON lines from
 standard input, takes no arguments and does not repeat rejected input. It is not
 installed, and the crate is not part of Builder's sdist or wheel.

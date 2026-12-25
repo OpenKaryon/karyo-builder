@@ -9,10 +9,15 @@ repository = "https://github.com/OpenKaryon/karyo-builder"
 license = "GPL-3.0-or-later"
 publish = false
 
-# Debian 13 packages both; docs/RECIPE_MODEL.md builds them offline.
+# Debian 13 packages the external crates; docs/RECIPE_MODEL.md builds them offline.
+#
+# raw_value lets the result hold embedded JSON as text. With this feature, parsing
+# text to serde_json::Value gives one key a special meaning, so validate_document
+# never does that. arbitrary_precision stays off for the same reason.
 [dependencies]
+karyo-distribution-recipe = { path = "../distribution-recipe" }
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+serde_json = { version = "1", features = ["raw_value"] }
 
 [lints.rust]
 unsafe_code = "forbid"

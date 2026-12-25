@@ -3,15 +3,19 @@
 //!
 //! Nothing here opens a file or resolves a secret; a secret stays a reference.
 //!
-//! Embedded JSON is only as exact as the parsed `Value`. By default `serde_json`
-//! turns integers beyond 64 bits into floats, may read a float one unit in the last
-//! place off, and reads the integer `-0` as a float. The original number is lost
-//! before this module runs, so it cannot report the change.
+//! [`validate_document`] keeps embedded JSON exact. In a `Value` that a caller has
+//! parsed, it is only as exact as that value: by default `serde_json` turns integers
+//! beyond 64 bits into floats, may read a float one unit in the last place off, and
+//! reads the integer `-0` as a float. This module cannot report such a change.
+mod exact;
+
 use serde::Serialize;
 use serde_json::Value;
 
 use crate::fields::{mapping, relative, Fields, Identifier};
 use crate::{Error, User};
+
+pub use exact::{validate_document, ExactJson};
 
 /// The desktop list, which Builder writes into the home of every workspace.
 const RESERVED: &str = ".config/karyo/desktops.json";
@@ -34,7 +38,7 @@ pub enum Source {
     },
     /// Any value, including null.
     Json {
-        json: Value,
+        json: ExactJson,
     },
     Secret {
         /// A dotted path into the external secrets, never a secret itself.
@@ -124,7 +128,9 @@ impl Source {
                     .map(str::to_owned)
                     .ok_or(Error::rule("Literal file content must be text"))?,
             },
-            (None, Some(json), None) => Self::Json { json: json.clone() },
+            (None, Some(json), None) => Self::Json {
+                json: ExactJson::new(json)?,
+            },
             (None, None, Some(secret)) => {
                 return Ok(Self::Secret {
                     secret: reference(secret, confidential)?,

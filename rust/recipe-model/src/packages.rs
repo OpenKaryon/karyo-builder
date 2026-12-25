@@ -69,19 +69,6 @@ fn snapshots(value: &Value) -> Result<Vec<Snapshot>, Error> {
     Ok(snapshots)
 }
 
-/// Yields the package selectors of `extensions`, a section that is still unchecked.
-///
-/// Entries that Python would reject for their fields or selector are skipped.
-pub(crate) fn extension_selectors(recipe: &Fields) -> impl Iterator<Item = &str> {
-    let entries = recipe.get("extensions").and_then(Value::as_array);
-    entries.into_iter().flatten().filter_map(|entry| {
-        let required = ["user", "workspace", "package", "handler", "input"];
-        let selector = &mapping(entry, &required, &[]).ok()?["package"];
-        package(selector).ok()?;
-        selector.as_str()
-    })
-}
-
 /// Requires one version of each package. All workspaces share a package database,
 /// and the architectures of a package can only coexist at the same version.
 pub(crate) fn check_versions<'a>(

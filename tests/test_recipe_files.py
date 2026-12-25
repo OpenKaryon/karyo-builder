@@ -5,8 +5,10 @@ All recipes here are synthetic. Secrets are only references; none is resolved.
 """
 import itertools
 import json
+import math
 import random
 import shutil
+import struct
 import unittest
 
 from karyo_builder.distribution_recipe import validate_distribution
@@ -14,8 +16,10 @@ from karyo_builder.distribution_recipe import validate_distribution
 import test_recipe_model as model
 
 SCOPES = (('owner', 'main'), ('owner', 'research'), ('second', 'main'))
-# Beyond the integers that serde_json can hold; see the test of this gap.
-WIDE = 10**30
+# Python's default limit for converting between text and integers.
+DIGITS = 4300
+# Keys that serde_json itself uses for numbers and raw values.
+SENTINELS = ('$serde_json::private::Number', '$serde_json::private::RawValue')
 
 
 def file(target, scope=SCOPES[0], /, **value):
@@ -45,11 +49,6 @@ def outcome(document):
         return {'error': str(error)}
 
 
-def replacements(path):
-    """Leave out the one value that embedded JSON cannot keep."""
-    return [item for item in model.VALUES if 'json' not in path or item != WIDE]
-
-
 @unittest.skipIf(shutil.which('cargo') is None, 'the Rust model needs cargo')
 class RecipeFilesTest(unittest.TestCase):
     @classmethod
@@ -76,7 +75,7 @@ class RecipeFilesTest(unittest.TestCase):
     def test_every_field_rejects_the_same_replacements(self):
         document = full()
         paths = [path for path in model.positions(document) if path[0] == 'files']
-        documents = [model.changed(document, (path, item)) for path in paths for item in replacements(path)]
+        documents = [model.changed(document, (path, item)) for path in paths for item in model.VALUES]
         for path in paths:
             target = document
             for key in path:
@@ -92,7 +91,7 @@ class RecipeFilesTest(unittest.TestCase):
         paths = [path for path in model.positions(document) if path[0] in ('files', 'confidential')]
         documents = []
         while len(documents) < 3000:
-            changes = [(path, choose.choice(replacements(path))) for path in choose.sample(paths, 2)]
+            changes = [(path, choose.choice(model.VALUES)) for path in choose.sample(paths, 2)]
             try:
                 documents.append(model.changed(document, *changes))
             except (IndexError, KeyError, TypeError):
@@ -182,15 +181,50 @@ class RecipeFilesTest(unittest.TestCase):
         documents = [recipe(file('a', text=text)) for text in texts] + [recipe(file('a', json=item)) for item in values]
         self.assertEqual(self.compare(documents), (len(documents), 0))
 
-    def test_wide_integers_in_embedded_json_are_a_known_gap(self):
-        # Python keeps these numbers. The parser of the Rust driver makes them floats before the model sees them.
-        # Do not install files from the Rust result until this test can require equal values.
-        numbers = (2**64, -2**63 - 1, WIDE)
-        for number, answer in zip(numbers, self.model.native(
-                [json.dumps(recipe(file('a', json=number))) for number in numbers])):
-            with self.subTest(number=number):
-                value = json.loads(answer)['checked']['files'][0]['value']['json']
-                self.assertIsInstance(value, float)
+    def exact(self, values):
+        """Require each embedded value back with the same types, digits, signs and order of keys."""
+        documents = [recipe(file('a', json=value)) for value in values]
+        self.assertEqual(self.compare(documents), (len(values), 0))
+        for value, answer in zip(values, self.model.native([*map(json.dumps, documents)])):
+            line = json.dumps(value)
+            with self.subTest(value=line[:80]):
+                # Unlike the canonical form, this text depends on the order of keys.
+                self.assertEqual(json.dumps(json.loads(answer)['checked']['files'][0]['value']['json']), line)
+
+    def test_integers_in_embedded_json_are_exact(self):
+        choose, widest = random.Random(3), 10**DIGITS - 1
+        numbers = [0, 2**53 + 1, 2**63, 2**64 - 1, 2**64, 2**64 + 1, 10**30, 2**128, widest, 10**(DIGITS - 1)]
+        numbers += [choose.getrandbits(choose.randint(1, 14000)) for _ in range(100)]
+        numbers += [-number for number in numbers]
+        self.exact([*numbers, [2**64, {'a': [-2**64, {'b': widest}]}, None]])
+
+    def test_floats_in_embedded_json_are_exact(self):
+        choose = random.Random(4)
+        numbers = [0.0, 1.0, 0.1, 1e16, 1e22, 1e23, 1e-07, 5e-324, 2.225073858507201e-308, 2.2250738585072014e-308,
+                   1.7976931348623157e308, float(2**53), float(2**64), 1e300]
+        while len(numbers) < 2000:
+            number, = struct.unpack('<d', choose.randbytes(8))
+            if math.isfinite(number):
+                numbers.append(number)
+        numbers += [-number for number in numbers]
+        self.exact([*numbers[:20], -0.0, numbers, {'zero': [-0.0, 0.0, 0]}])
+
+    def test_keys_in_embedded_json_are_arbitrary_and_ordered(self):
+        values = [{'z': 1, 'a': 2, '': 3, 'm': {'b': None, 'a': None}}, {'json': 2**64, 'text': 'a', 'value': {}},
+                  {'files': [{'value': {'json': 2**64}}]}, {'<<': {'a': 1}, '~': 1, 'null': 2, '1': 3, '\u00e9\n': 4}]
+        for key in SENTINELS:
+            for item in ('1', '[1]', '[', 'x', '', 1, 2**64, -0.0, None, [], {}, {key: '1'}):
+                values += [{key: item}, {key: item, 'a': 1}, {'a': 1, key: item}, [{'a': {key: item}}]]
+        values += [dict.fromkeys(SENTINELS, '1'), dict.fromkeys(reversed(SENTINELS), '1'), [*SENTINELS]]
+        self.exact(values)
+
+    def test_numbers_without_an_exact_form_are_refused(self):
+        template = json.dumps(recipe(file('a', json='NUMBER')))
+        for number, message in (('7' * (DIGITS + 1), 'YAML integer exceeds its limit'),
+                                ('-' + '7' * (DIGITS + 1), 'YAML integer exceeds its limit'),
+                                ('7e999', 'YAML values must be finite JSON-compatible data')):
+            answer, = self.model.native([template.replace('"NUMBER"', number)])
+            self.assertEqual(json.loads(answer), {'error': message})
 
     def test_file_limit(self):
         files = [file(f'f{number}', SCOPES[number % 3]) for number in range(513)]

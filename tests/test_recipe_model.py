@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Compare the partial Rust recipe model with Builder's Python validation.
+"""Compare the Rust recipe model with Builder's Python validation.
 
 All recipes here are synthetic. The Rust driver is built offline in a copy of the
-crate and receives documents only through standard input.
+crates and receives documents only through standard input.
 """
 import copy
 import itertools
@@ -21,6 +21,8 @@ from urllib.parse import urlsplit
 from karyo_builder.distribution_recipe import BASE_ACCOUNTS, validate_distribution
 
 CRATE = Path(__file__).resolve().parents[1] / 'rust/recipe-model'
+# The model depends on this crate through a relative path.
+PARSER = CRATE.with_name('distribution-recipe')
 DELETED = object()
 # Replacements for any value. Some fit some fields; Python decides which.
 VALUES = (DELETED, None, True, False, 0, 1, 1.0, -1, 10**30, '', ' ', 'x', 'xy', 'user', 'root', 'none', 'i386',
@@ -41,12 +43,6 @@ KEYRINGS = '/usr/share/keyrings/'
 # The Rust model reports this where Python's urlsplit fails. Python's messages can
 # quote the URL, and their wording belongs to its standard library.
 MALFORMED = 'Distribution URL is malformed'
-
-# One change per entry of UNCHECKED in the crate that Python rejects.
-UNCHECKED = {
-    'extensions': (('extensions',), ['canary']),
-    'output': (('output',), {'canary': True}),
-}
 
 
 def workspace(name, **fields):
@@ -72,8 +68,24 @@ def recipe(*users, **fields):
         users=list(users) or [person('owner')], **fields)
 
 
+def extension(**fields):
+    """An extension of the first workspace in `extended`, unless given others."""
+    return dict(dict(user='owner', workspace='main', package='example-tool', handler='org.example.Handler',
+                     input='settings.json'), **fields)
+
+
+def extended(*extensions, **fields):
+    """A recipe that provisions settings.json in three workspaces, and one more file in the first."""
+    scopes = (('owner', 'main'), ('owner', 'research'), ('second', 'main'))
+    files = [dict(user=user, workspace=name, target='settings.json', value=dict(text='Example'))
+             for user, name in scopes]
+    files.append(dict(files[0], target='folder/main.json'))
+    return recipe(person('owner', workspace('main'), workspace('research')), person('second', name='colleague'),
+                  **{'files': files, 'extensions': list(extensions), **fields})
+
+
 def full():
-    """A recipe with every checked field."""
+    """A recipe with every field."""
     value = recipe(
         person('owner',
                workspace('main', password='none', home_encryption='none', on_leave='keep', workstation=False,
@@ -98,7 +110,11 @@ def full():
             repository('armored', key=dict(fingerprint='B' * 40, armored=f'{ARMOR}\nExample')),
             repository('binary', key=dict(fingerprint='C' * 64, base64='xg=='))],
         files=[dict(user='owner', workspace='main', target='.config/example/settings.json',
-                    value=dict(secret='example.settings', encoding='json'))])
+                    value=dict(secret='example.settings', encoding='json')),
+               dict(user='owner', workspace='research', target='extension.json', value=dict(secret='example.extension'))],
+        extensions=[extension(package='example-tool:amd64=1.0', input='.config/example/settings.json'),
+                    extension(workspace='research', input='extension.json')],
+        output=dict(signing_key='0123456789ABCDEF' * 2 + 'A' * 8))
     value['users'][0]['label'] = 'Owner'
     value['system'].update(
         architecture='amd64', distribution='trixie', modules=['media', 'printing'],
@@ -138,14 +154,13 @@ def bounded_urlsplit(url):
 
 
 def expected(document):
-    """Reduce the outcome of Python to what the Rust model claims to check."""
+    """Return the complete outcome of Python in the form of the Rust driver."""
     try:
         with mock.patch('karyo_builder.distribution_recipe.urlsplit', bounded_urlsplit):
             value = validate_distribution(document)
     except ValueError as error:
         return {'error': str(error)}
-    return {'checked': {key: value[key] for key in (
-        'confidential', 'system', 'packages', 'repositories', 'users', 'files')}, 'unchecked': list(UNCHECKED)}
+    return {'checked': value, 'unchecked': []}
 
 
 def canonical(value):
@@ -183,8 +198,11 @@ class RecipeModelTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         cls.addClassCleanup(folder.cleanup)
         # Cargo writes a lock file beside the manifest, so keep it out of the checkout.
-        crate = Path(folder.name).resolve() / 'crate'
-        shutil.copytree(CRATE, crate, ignore=shutil.ignore_patterns('target', 'Cargo.lock'))
+        # The copies stay siblings with the same names, as the path dependency requires.
+        crates = Path(folder.name).resolve()
+        for source in (CRATE, PARSER):
+            shutil.copytree(source, crates / source.name, ignore=shutil.ignore_patterns('target', 'Cargo.lock'))
+        crate = crates / CRATE.name
         target = Path(os.environ.get('CARGO_TARGET_DIR') or crate / 'target').resolve()
         build = subprocess.run(['cargo', 'build', '--offline', '--example', 'validate', '--target-dir', str(target),
                                 '--manifest-path', str(crate / 'Cargo.toml')],
@@ -213,6 +231,14 @@ class RecipeModelTest(unittest.TestCase):
 
     def test_valid_recipes_have_equal_defaults_and_values(self):
         self.assertEqual(self.compare([recipe(), full()]), (2, 0))
+
+    def test_normalized_output_validates_again_without_a_change(self):
+        first = self.native([json.dumps(document) for document in (recipe(), full(), extended(extension()))])
+        normalized = [json.loads(answer)['checked'] for answer in first]
+        self.assertEqual(self.compare(normalized), (len(normalized), 0))
+        for value, answer in zip(normalized, self.native([*map(json.dumps, normalized)])):
+            self.assertEqual(value['schema'], 1)
+            self.assertEqual(canonical(json.loads(answer)['checked']), canonical(value))
 
     def test_every_field_rejects_the_same_replacements(self):
         document = full()
@@ -516,23 +542,123 @@ class RecipeModelTest(unittest.TestCase):
             changed(document, (path, ['example-tool', 'example-tool:amd64=1:2.0', f'example-tool:i386={version}']))
             for path in lists for version in ('1:2.0', '1:2.1')), (len(lists), len(lists)))
 
-    def test_malformed_extensions_do_not_select_versions(self):
-        valid = dict(user='owner', workspace='main', package='example-tool=2', handler='canary', input='canary')
-        cases = [None, 'canary', {'package': 'example-tool=2'}, [None, 'canary', [], {}], [{'package': 'example-tool=2'}],
-                 [dict(valid, canary=None)], *([dict(valid, package=item)] for item in (None, 2, [], {}, '', 'canary=\0'))]
-        document = recipe(packages=dict(install=['example-tool=1']))
-        for answer in self.native([json.dumps(changed(document, (('extensions',), case))) for case in cases]):
-            self.assertIn('checked', json.loads(answer))
-            self.assertNotIn('canary', answer)
+    def test_versions_of_two_extensions_conflict_equally(self):
+        other = dict(workspace='research', package='example-tool:i386=2')
+        accepted = [extended(extension(package='example-tool=2'), extension(**other)),
+                    extended(extension(), extension(**other))]
+        rejected = [extended(extension(package='example-tool=1'), extension(**other))]
+        self.assertEqual(self.compare(accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(rejected), (0, len(rejected)))
 
-    def test_unchecked_rules_are_reported_and_never_returned(self):
-        documents = [changed(full(), change) for change in UNCHECKED.values()]
-        answers = self.native([json.dumps(document) for document in documents])
-        for name, document, answer in zip(UNCHECKED, documents, answers):
-            with self.subTest(rule=name):
-                self.assertIn('error', expected(document))
-                self.assertNotIn('canary', answer)
-                self.assertEqual(json.loads(answer)['unchecked'], list(UNCHECKED))
+    def test_absent_and_empty_extensions_and_output_are_equal(self):
+        documents = [recipe(), recipe(extensions=[]), recipe(output={}), recipe(extensions=[], output={})]
+        self.assertEqual(self.compare(documents), (len(documents), 0))
+        for answer in self.native([*map(json.dumps, documents)]):
+            checked = json.loads(answer)['checked']
+            self.assertEqual((checked['extensions'], checked['output']), ([], {}))
+
+    def test_extensions_have_exactly_the_known_fields(self):
+        rejected = [extended(extensions=item) for item in (
+            None, True, 'x', {}, {'0': extension()}, [None], ['x'], [[]], [{}])]
+        rejected += [extended({key: item for key, item in extension().items() if key != name}) for name in extension()]
+        rejected += [extended(extension(**{name: None})) for name in extension()]
+        rejected += [extended(extension(command='x')), extended(extension(), None)]
+        self.assertEqual(self.compare(rejected), (0, len(rejected)))
+
+    def test_extension_handlers(self):
+        accepted = ['a.b.c', 'a.b.c.d.e.f', 'A1_.b_.C9', 'org.example.Handler', 'a.b.' + 'c' * 5000]
+        rejected = ['', '.', 'a', 'a.b', 'a.b.c.d.e.f.g', '1a.b.c', 'a.1b.c', '_a.b.c', 'a._b.c', 'a..c', '.a.b.c', 'a.b.c.',
+                    'a-b.c.d', 'a.b.c-d', 'a.b.c\n', ' a.b.c', 'a.b c.d', '\u00e9.b.c', 'a.b.\u0661', 'a:b.c.d', 'a.b.c()',
+                    'a.b.c;d', 'a/b.c.d', '/usr/bin/example', 'python3 -m a.b.c', 1, ['a.b.c'], {'a': 'b'}]
+        self.assertEqual(self.compare(extended(extension(handler=name)) for name in accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(extended(extension(handler=name)) for name in rejected), (0, len(rejected)))
+
+    def test_extension_packages(self):
+        accepted = ['ab', 'ab:amd64', 'ab:i386=1', 'ab=1:2~x+y_z-1']
+        rejected = ['', 'a', 'AB', 'ab:', 'ab:arm64', 'ab=', 'ab=1 ', 'ab=1=2', '--install', 'ab cd', 'ab\n', '/a/b.deb', 1]
+        self.assertEqual(self.compare(extended(extension(package=name)) for name in accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(extended(extension(package=name)) for name in rejected), (0, len(rejected)))
+
+    def test_extension_inputs_are_files_of_the_same_workspace(self):
+        accepted = [extended(extension()), extended(extension(input='folder/main.json')),
+                    extended(extension(workspace='research')), extended(extension(user='second'))]
+        rejected = [extended(extension(input=name)) for name in (
+            'missing.json', 'settings', 'settings.json5', 'Settings.json', 'settings.json ', 'settings.json/a', 'folder',
+            'main.json', 'folder/main', 'x' * 512, 'x' * 513, '', '/', '/settings.json', './settings.json', 'folder/',
+            'folder//main.json', 'folder/../settings.json', 'folder\\main.json', 'a:b', 'settings.json\n', 1,
+            # Builder writes this file, but the recipe does not provision it.
+            '.config/karyo/desktops.json')]
+        # Another workspace has this file.
+        rejected += [extended(extension(input='folder/main.json', **scope))
+                     for scope in (dict(workspace='research'), dict(user='second'))]
+        rejected += [extended(extension(), files=[]), changed(extended(extension()), (('files',), DELETED))]
+        self.assertEqual(self.compare(accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(rejected), (0, len(rejected)))
+
+    def test_extensions_require_a_workspace_of_the_same_user(self):
+        rejected = [extended(extension(user=user, workspace=name)) for user, name in (
+            ('second', 'research'), ('main', 'owner'), ('colleague', 'main'), ('stranger', 'main'), ('owner', 'missing'),
+            ('Owner', 'main'), ('owner', 'main '), ('owner\n', 'main'), ('', 'main'), ('owner', ''), ('owner', 1))]
+        self.assertEqual(self.compare(rejected), (0, len(rejected)))
+
+    def test_a_handler_occurs_once_per_workspace(self):
+        accepted = [
+            extended(extension(), extension(workspace='research'), extension(user='second')),
+            extended(extension(), extension(handler='org.example.Other'), extension(handler='org.example.handler')),
+        ]
+        rejected = [
+            extended(extension(), extension()),
+            extended(extension(), extension(package='other-tool', input='folder/main.json')),
+            extended(extension(), extension(workspace='research'), extension()),
+        ]
+        self.assertEqual(self.compare(accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(rejected), (0, len(rejected)))
+
+    def test_extension_limit(self):
+        rows = [extension(handler=f'org.example.Handler{number}') for number in range(129)]
+        self.assertEqual(self.compare([extended(*rows[:128]), extended(*rows), extended(*rows[:128], None)]), (1, 2))
+
+    def test_the_first_error_of_an_extension_is_the_same(self):
+        choices = dict(user=('owner', 'Owner', 'stranger'), workspace=('main', 'Main', 'missing'),
+                       package=('example-tool', 'a'), input=('settings.json', '/a', 'missing.json'),
+                       # The first repeats the handler of an earlier entry.
+                       handler=('org.example.Handler', 'command', 'org.example.Other'))
+        documents = [extended(extension(), dict(zip(choices, items))) for items in itertools.product(*choices.values())]
+        self.assertEqual(self.compare(documents), (1, len(documents) - 1))
+
+    def test_errors_of_the_last_sections_have_an_equal_order(self):
+        faults = [(('users', 0, 'id'), 'Owner'), (('files',), None), (('extensions', 1), None),
+                  (('output', 'signing_key'), 'A'), (('packages', 'install'), ['example-tool=1'])]
+        document = extended(extension(package='example-tool=2'), extension(handler='org.example.Other'),
+                            packages={}, output={})
+        documents = [changed(document, *chosen) for size in range(len(faults) + 1)
+                     for chosen in itertools.combinations(faults, size)]
+        self.assertEqual(self.compare(documents), (1, len(documents) - 1))
+
+    def test_output_names_one_complete_fingerprint(self):
+        accepted = ['A' * 40, '0' * 40, '0123456789' * 4, 'ABCDEF0123' * 4]
+        rejected = ['', *('A' * size for size in (8, 16, 39, 41, 64)), 'a' * 40, 'G' * 40, 'A' * 39 + 'a', 'A' * 40 + '\n',
+                    'A' * 39 + '\n', ' ' + 'A' * 39, '0x' + 'A' * 38, 'AAAA ' * 8, '\u0661' * 20, '\u0661' * 40,
+                    None, True, 1, [], ['A' * 40], {}]
+        self.assertEqual(self.compare(recipe(output=dict(signing_key=key)) for key in accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(recipe(output=dict(signing_key=key)) for key in rejected), (0, len(rejected)))
+        rejected = [None, True, 1, 'A' * 40, [], ['signing_key'], {'signing-key': 'A' * 40}, {'unknown': None},
+                    {'signing_key': 'A' * 40, 'unknown': None}]
+        self.assertEqual(self.compare(recipe(output=item) for item in rejected), (0, len(rejected)))
+
+    def test_errors_of_related_values_never_repeat_them(self):
+        documents = [
+            extended(extension(user='canary')), extended(extension(workspace='canary')),
+            extended(extension(input='canary')), extended(extension(handler='canary')),
+            extended(extension(package='canary=')), extended(extension(canary='canary')),
+            extended(*[extension(handler='org.example.canary')] * 2),
+            extended(extension(package='canary=1'), extension(workspace='research', package='canary=2')),
+            extended(extension(package='canary=1'), packages=dict(install=['canary=2'])),
+            recipe(output=dict(signing_key='canary')), recipe(output=dict(canary='canary')),
+        ]
+        self.assertEqual(self.compare(documents), (0, len(documents)))
+        for answer in self.native([*map(json.dumps, documents)]):
+            self.assertNotIn('canary', answer)
 
     def test_errors_never_repeat_values_or_keys(self):
         document = full()
