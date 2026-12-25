@@ -18,6 +18,10 @@ publish = false
 karyo-distribution-recipe = { path = "../distribution-recipe" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["raw_value"] }
+# Only karyo-recipe uses these. Debian 13 packages rustix 0.38 and Ubuntu 26.04
+# packages 1.1; the few functions that the program calls are the same in both.
+rustix = { version = ">=0.38, <2", features = ["fs"] }
+sha2 = "0.10"
 
 [lints.rust]
 unsafe_code = "forbid"

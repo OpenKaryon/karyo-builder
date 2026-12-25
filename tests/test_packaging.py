@@ -101,9 +101,10 @@ class DistributionTest(ViewTest):
         cls.addClassCleanup(folder.cleanup)
         root = Path(folder.name).resolve()
         checkout = root / 'checkout'
-        for name in ('src', 'rust'):
-            shutil.copytree(ROOT / name, checkout / name, ignore=shutil.ignore_patterns(
-                '__pycache__', '*.egg-info', 'target', 'Cargo.lock', *(Path(name).name for name in PROGRAMS)))
+        # Only in src are these names programs. In rust, karyo-recipe is a folder of modules.
+        for name, ignored in (('src', ('__pycache__', '*.egg-info', *(Path(program).name for program in PROGRAMS))),
+                              ('rust', ('target', 'Cargo.lock'))):
+            shutil.copytree(ROOT / name, checkout / name, ignore=shutil.ignore_patterns(*ignored))
         for name in ('LICENSE', 'README.md', 'pyproject.toml', 'setup.py'):
             shutil.copy(ROOT / name, checkout)
         # Leftovers of builds in the checkout must not reach a distribution.

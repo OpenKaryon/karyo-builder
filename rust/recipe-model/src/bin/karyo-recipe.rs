@@ -5,6 +5,9 @@
 //! karyo-recipe validate PATH
 //! karyo-recipe plan PATH [OUTPUT_PATH]
 //! karyo-recipe capture PATH
+//! karyo-recipe check-secrets PATH
+//! karyo-recipe export-secrets PATH
+//! karyo-recipe inputs OPERATION...
 //! ```
 //!
 //! All arguments are positional, so a path may begin with a dash. `validate` and
@@ -16,8 +19,13 @@
 //! of the stream. Standard output must be an anonymous Unix socket pair, which a
 //! shell does not provide. The reader must discard the data unless the status is 0.
 //!
+//! The remaining operations need the same kind of socket pair and use it in both
+//! directions. `check-secrets` and `export-secrets` take the path of a protected YAML
+//! file and receive the selected fields through the socket, so that no argument names
+//! them. The modules `secrets` and `inputs` describe their data.
+//!
 //! Every failure has the status 1 and one line of fixed text on standard error. It
-//! contains no path and no value of the recipe.
+//! contains no path and no value of the recipe or the secrets.
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::fs::OpenOptions;
@@ -33,6 +41,12 @@ use karyo_distribution_recipe as yaml;
 use karyo_recipe_model::{
     render_normalized, render_plan, render_summary, validate_document, PartialDistribution,
 };
+
+// The default place is src/bin, where Cargo takes every file for another program.
+#[path = "karyo-recipe/inputs.rs"]
+mod inputs;
+#[path = "karyo-recipe/secrets.rs"]
+mod secrets;
 
 const UNAVAILABLE: &str =
     "distribution input or output is unavailable; check the selected local files";
@@ -90,6 +104,13 @@ fn run(arguments: &[OsString]) -> Result<(), Failure> {
         [operation, path] if operation == "validate" || operation == "plan" => inspect(path, None),
         [operation, path, output] if operation == "plan" => inspect(path, Some(output)),
         [operation, path] if operation == "capture" => capture(path),
+        [operation, path] if operation == "check-secrets" => {
+            secrets::run(secrets::Operation::Check, path, anonymous_socket()?)
+        }
+        [operation, path] if operation == "export-secrets" => {
+            secrets::run(secrets::Operation::Export, path, anonymous_socket()?)
+        }
+        [operation, rest @ ..] if operation == "inputs" => inputs::run(rest, anonymous_socket()?),
         _ => Err(Failure::new(ARGUMENTS)),
     }
 }
