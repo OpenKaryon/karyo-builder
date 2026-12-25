@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Properties of the Rust interface. `tests/test_recipe_model.py` compares the
 //! rules themselves with Python.
-use karyo_recipe_model::{validate_partial, Account, Error, UNCHECKED};
+use karyo_recipe_model::{validate_partial, Account, Error, KeySource, RuntimeSource, UNCHECKED};
 use serde_json::{json, Value};
 
 fn document() -> Value {
@@ -80,15 +80,95 @@ fn account_errors_name_the_position() {
 #[test]
 fn unchecked_sections_are_named_but_not_returned() {
     let mut input = document();
-    for section in ["packages", "repositories", "files", "extensions", "output"] {
-        assert!(UNCHECKED.contains(&section));
+    for section in UNCHECKED {
         input[section] = json!("canary");
     }
-    input["system"]["base"]["repository"] = json!("https://user:canary@example.invalid/");
     let Ok(checked) = validate_partial(&input) else {
         panic!("only unchecked input is invalid");
     };
-    assert!(checked.system.base.repository.is_none());
     let output = serde_json::to_string(&checked).unwrap();
     assert!(!output.contains("canary"));
+}
+
+#[test]
+fn absent_sections_have_defaults() {
+    let Ok(checked) = validate_partial(&document()) else {
+        panic!("the example is valid");
+    };
+    assert_eq!(checked.packages.directory, "packages");
+    assert!(checked.packages.install.is_empty());
+    assert!(checked.packages.require_local.is_empty());
+    assert!(checked.packages.snapshots.is_empty());
+    assert!(checked.repositories.is_empty());
+    assert!(checked.files.is_empty());
+}
+
+#[test]
+fn repositories_become_typed_values() {
+    let mut input = document();
+    input["repositories"] = json!([{
+        "id": "example",
+        "uri": "https://packages.example.invalid/debian//",
+        "suite": "stable",
+        "components": ["main"],
+        "packages": ["example-tool"],
+        "key": {"fingerprint": "A".repeat(40), "url": "https://packages.example.invalid/key/"},
+    }]);
+    let Ok(checked) = validate_partial(&input) else {
+        panic!("the repository is valid");
+    };
+    let repository = &checked.repositories[0];
+    assert_eq!(repository.uri, "https://packages.example.invalid/debian");
+    assert!(repository.runtime_source == RuntimeSource::Managed);
+    assert!(repository.source_file.is_none() && repository.keyring.is_none());
+    assert!(matches!(
+        &repository.key.source,
+        KeySource::Url(url) if url == "https://packages.example.invalid/key/"
+    ));
+}
+
+#[test]
+fn url_errors_hold_no_input() {
+    for (url, message) in [
+        (
+            "https://user:canary@example.invalid/",
+            "Base Git source requires a supported authenticated transport",
+        ),
+        ("https://user:canary@[", "Distribution URL is malformed"),
+        ("https://[canary]/", "Distribution URL is malformed"),
+        (
+            "https://canary\u{ff20}example.invalid/",
+            "Distribution URL is malformed",
+        ),
+    ] {
+        let error = error_after("/system/base/repository", json!(url)).expect("invalid input");
+        assert_eq!(error.to_string(), message);
+        assert!(!format!("{error:?}").contains("canary"));
+    }
+}
+
+#[test]
+fn malformed_extensions_do_not_select_versions() {
+    let mut input = document();
+    input["packages"] = json!({"install": ["example-tool=1"]});
+    for extensions in [
+        json!(null),
+        json!([null, "canary", {}]),
+        json!([{"package": "example-tool=2"}]),
+    ] {
+        input["extensions"] = extensions;
+        assert!(validate_partial(&input).is_ok());
+    }
+    input["extensions"] = json!([{
+        "user": "owner",
+        "workspace": "main",
+        "package": "example-tool=2",
+        "handler": "org.example.Handler",
+        "input": "settings.json",
+    }]);
+    let error = validate_partial(&input).err().expect("two versions");
+    assert_eq!(
+        error.to_string(),
+        "Workspaces share one package database and cannot select conflicting versions"
+    );
 }

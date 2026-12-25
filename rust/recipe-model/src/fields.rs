@@ -168,6 +168,17 @@ pub(crate) fn package_name(value: &Value) -> Result<String, Error> {
     Ok(name)
 }
 
+/// Reads a SHA-256 digest in lowercase. Each caller has its own message.
+pub(crate) fn sha256(value: &Value) -> Option<String> {
+    fn digit(byte: &u8) -> bool {
+        matches!(byte, b'0'..=b'9' | b'a'..=b'f')
+    }
+    value
+        .as_str()
+        .filter(|text| text.len() == 64 && shaped(text, 64, digit, digit))
+        .map(str::to_owned)
+}
+
 fn is_package(text: &str) -> bool {
     fn version(byte: &u8) -> bool {
         byte.is_ascii_alphanumeric() || b".+:~_-".contains(byte)

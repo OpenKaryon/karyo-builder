@@ -8,6 +8,7 @@ use crate::fields::{
     is_space, label, lowercase_or_digit, mapping, optional_list, package_name, relative, shaped,
     Identifier,
 };
+use crate::url::Url;
 
 /// The only target of schema 1.
 const DISTRIBUTION: &str = "trixie";
@@ -31,9 +32,9 @@ pub struct System {
 
 #[derive(Serialize)]
 pub struct Base {
-    /// The absolute path of a local repository. `None` stands for a URL, which is
-    /// unchecked and may contain credentials.
-    pub repository: Option<String>,
+    /// The absolute path of a local repository, or an HTTPS or SSH URL without a
+    /// password. It is kept as written.
+    pub repository: String,
     #[serde(rename = "ref")]
     pub reference: String,
     pub recipe: String,
@@ -98,20 +99,29 @@ impl Base {
     }
 }
 
-fn repository(value: &Value) -> Result<Option<String>, Error> {
+fn repository(value: &Value) -> Result<String, Error> {
     let text = value
         .as_str()
         .filter(|text| !text.is_empty() && !text.contains(['\r', '\n', '\0']))
         .ok_or(Error::rule("Base source must select a Git repository"))?;
     if text.contains("://") {
-        Ok(None)
-    } else if text.starts_with('/') {
-        Ok(Some(text.to_owned()))
-    } else {
-        Err(Error::rule(
+        let url = Url::split(text)?;
+        let supported = match url.scheme.as_str() {
+            "https" => url.username.is_empty(),
+            "ssh" => matches!(url.username.as_str(), "" | "git"),
+            _ => false,
+        };
+        if !supported || !url.plain {
+            return Err(Error::rule(
+                "Base Git source requires a supported authenticated transport",
+            ));
+        }
+    } else if !text.starts_with('/') {
+        return Err(Error::rule(
             "A local base repository must be an explicit absolute path",
-        ))
+        ));
     }
+    Ok(text.to_owned())
 }
 
 fn reference(value: &Value) -> Result<String, Error> {

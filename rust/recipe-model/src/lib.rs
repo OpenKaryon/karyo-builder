@@ -8,7 +8,11 @@
 //! data deliberately lack `Debug`, because a recipe may be confidential.
 mod error;
 mod fields;
+mod files;
+mod packages;
+mod repositories;
 mod system;
+mod url;
 mod users;
 
 use serde::Serialize;
@@ -16,24 +20,19 @@ use serde_json::Value;
 
 pub use error::Error;
 pub use fields::Identifier;
+pub use files::{Encoding as FileEncoding, ProvisionedFile, Source as FileSource};
+pub use packages::{Packages, Snapshot};
+pub use repositories::{Key, KeySource, Repository, RuntimeSource};
 pub use system::{Base, System};
 pub use users::{
     Account, Catalog, HomeEncryption, OnLeave, OuterLoss, Password, User, VpnChain, Workspace,
 };
 
-/// Everything that [`validate_partial`] accepts without a check.
+/// The sections that [`validate_partial`] accepts without a check.
 ///
-/// An entry is a field, except for the last one: a rule about the package
-/// selectors of all sections.
-pub const UNCHECKED: [&str; 7] = [
-    "system.base.repository",
-    "packages",
-    "repositories",
-    "files",
-    "extensions",
-    "output",
-    "package version conflicts",
-];
+/// Only the package selectors of well-formed `extensions` are compared with the
+/// versions that other sections select.
+pub const UNCHECKED: [&str; 2] = ["extensions", "output"];
 
 /// The checked part of a recipe, with defaults filled in.
 ///
@@ -43,11 +42,13 @@ pub const UNCHECKED: [&str; 7] = [
 pub struct PartialDistribution {
     pub confidential: bool,
     pub system: System,
+    pub packages: Packages,
+    pub repositories: Vec<Repository>,
     pub users: Vec<User>,
+    pub files: Vec<ProvisionedFile>,
 }
 
-/// Checks the top level, `system` and `users` of a recipe, but nothing in
-/// [`UNCHECKED`].
+/// Checks a recipe, except for the sections in [`UNCHECKED`].
 ///
 /// The first broken rule is reported, in the order of the Python validation.
 pub fn validate_partial(input: &Value) -> Result<PartialDistribution, Error> {
@@ -72,9 +73,29 @@ pub fn validate_partial(input: &Value) -> Result<PartialDistribution, Error> {
         true,
         Error::rule("Confidential output classification must be explicit boolean data"),
     )?;
+    let system = System::parse(&fields["system"])?;
+    let packages = Packages::parse(fields)?;
+    let repositories = repositories::repositories(fields)?;
+    let users = users::users(&fields["users"], confidential)?;
+    let files = files::files(fields, &users, confidential)?;
+    let applications = users
+        .iter()
+        .flat_map(|user| &user.workspaces)
+        .flat_map(|workspace| &workspace.applications);
+    let selectors = packages
+        .install
+        .iter()
+        .chain(&packages.require_local)
+        .chain(applications)
+        .map(String::as_str)
+        .chain(packages::extension_selectors(fields));
+    packages::check_versions(selectors)?;
     Ok(PartialDistribution {
         confidential,
-        system: System::parse(&fields["system"])?,
-        users: users::users(&fields["users"], confidential)?,
+        system,
+        packages,
+        repositories,
+        users,
+        files,
     })
 }

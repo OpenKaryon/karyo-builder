@@ -5,6 +5,7 @@ All recipes here are synthetic. The Rust driver is built offline in a copy of th
 crate and receives documents only through standard input.
 """
 import copy
+import itertools
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,8 @@ import subprocess
 import tempfile
 import unicodedata
 import unittest
+from unittest import mock
+from urllib.parse import urlsplit
 
 from karyo_builder.distribution_recipe import BASE_ACCOUNTS, validate_distribution
 
@@ -29,16 +32,20 @@ BASE = (*SYSTEM, 'base')
 MAIN = ('users', 0, 'workspaces', 0)
 CHILD = ('users', 0, 'workspaces', 1)
 CHAIN = (*CHILD, 'vpn_chain')
+REPOSITORY = ('repositories', 0)
+KEY = (*REPOSITORY, 'key')
+URLS = ((*BASE, 'repository'), (*REPOSITORY, 'uri'), (*KEY, 'url'))
+
+ARMOR = '-----BEGIN PGP PUBLIC KEY BLOCK-----'
+KEYRINGS = '/usr/share/keyrings/'
+# The Rust model reports this where Python's urlsplit fails. Python's messages can
+# quote the URL, and their wording belongs to its standard library.
+MALFORMED = 'Distribution URL is malformed'
 
 # One change per entry of UNCHECKED in the crate that Python rejects.
 UNCHECKED = {
-    'system.base.repository': ((*BASE, 'repository'), 'ftp://user:canary@example.invalid/source'),
-    'packages': (('packages',), {'install': 'canary'}),
-    'repositories': (('repositories',), 'canary'),
-    'files': (('files',), ['canary']),
     'extensions': (('extensions',), ['canary']),
     'output': (('output',), {'canary': True}),
-    'package version conflicts': (('users', 1, 'workspaces', 0, 'applications'), ['example-editor=2.0']),
 }
 
 
@@ -49,6 +56,13 @@ def workspace(name, **fields):
 def person(name, /, *workspaces, **account):
     """A user, bound to the installer account unless given another."""
     return dict(id=name, account=account or {'installer': True}, workspaces=list(workspaces) or [workspace('main')])
+
+
+def repository(name, /, **fields):
+    """A repository with required fields only, unless given others. Its key is not a real one."""
+    return dict(dict(id=name, uri='https://packages.example.invalid/debian', suite='stable', components=['main'],
+                     packages=[f'{name}-tool'],
+                     key=dict(fingerprint='A' * 40, url='https://packages.example.invalid/key.asc')), **fields)
 
 
 def recipe(*users, **fields):
@@ -71,7 +85,20 @@ def full():
                              outer='org.example.Outer', inner='org.example.Inner', exit_group='egress-1',
                              outer_loss='direct-inner-only'))),
         person('second', workspace('main'), name='colleague', administrator=True),
-        confidential=True)
+        confidential=True,
+        packages=dict(install=['example-tool=1.0', 'example-viewer:i386'], directory='local/packages',
+                      require_local=['example-tool'], snapshots=[
+                          dict(directory='first', manifest_sha256='0' * 64),
+                          dict(directory='second', manifest_sha256='f' * 64)]),
+        repositories=[
+            repository('remote', uri='https://packages.example.invalid/debian/', components=['main', 'extra'],
+                       packages=['example-editor', 'example-player'], source_file='remote-main.sources',
+                       keyring=f'{KEYRINGS}remote-main.asc', runtime_source='package',
+                       key=dict(fingerprint='A' * 40, url='https://packages.example.invalid/key/', sha256='0' * 64)),
+            repository('armored', key=dict(fingerprint='B' * 40, armored=f'{ARMOR}\nExample')),
+            repository('binary', key=dict(fingerprint='C' * 64, base64='xg=='))],
+        files=[dict(user='owner', workspace='main', target='.config/example/settings.json',
+                    value=dict(secret='example.settings', encoding='json'))])
     value['users'][0]['label'] = 'Owner'
     value['system'].update(
         architecture='amd64', distribution='trixie', modules=['media', 'printing'],
@@ -103,21 +130,50 @@ def changed(document, *changes):
     return document
 
 
+def bounded_urlsplit(url):
+    try:
+        return urlsplit(url)
+    except ValueError:
+        raise ValueError(MALFORMED) from None
+
+
 def expected(document):
     """Reduce the outcome of Python to what the Rust model claims to check."""
     try:
-        value = validate_distribution(document)
+        with mock.patch('karyo_builder.distribution_recipe.urlsplit', bounded_urlsplit):
+            value = validate_distribution(document)
     except ValueError as error:
         return {'error': str(error)}
-    base = value['system']['base']
-    if '://' in base['repository']:
-        base['repository'] = None
-    return {'checked': {key: value[key] for key in ('confidential', 'system', 'users')}, 'unchecked': list(UNCHECKED)}
+    return {'checked': {key: value[key] for key in (
+        'confidential', 'system', 'packages', 'repositories', 'users', 'files')}, 'unchecked': list(UNCHECKED)}
 
 
 def canonical(value):
     """Unlike ==, distinguish true from 1."""
     return json.dumps(value, sort_keys=True)
+
+
+def rows(output):
+    """Split the output of the driver at line feeds only.
+
+    str.splitlines also splits at characters such as U+0085, which JSON does not escape.
+    """
+    *answers, rest = output.split(b'\n')
+    if rest:
+        raise AssertionError('The Rust driver did not finish its last line')
+    return [answer.decode() for answer in answers]
+
+
+class RowsTest(unittest.TestCase):
+    def test_only_line_feeds_end_a_row(self):
+        text = 'a\r\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029b'
+        self.assertEqual(rows(f'{text}\n\n{text}\n\n'.encode()), [text, '', text, ''])
+        self.assertEqual(rows(b''), [])
+
+    def test_an_unfinished_row_is_an_error(self):
+        for output in (b'a', b'a\nb'):
+            with self.subTest(output=output), self.assertRaises(AssertionError):
+                rows(output)
 
 
 @unittest.skipIf(shutil.which('cargo') is None, 'the Rust model needs cargo')
@@ -141,7 +197,7 @@ class RecipeModelTest(unittest.TestCase):
         """Return the raw answers of the Rust driver, one per line."""
         process = subprocess.run([str(self.driver)], input='\n'.join(lines).encode(), capture_output=True)
         self.assertEqual((process.returncode, process.stderr), (0, b''))
-        answers = process.stdout.decode().splitlines()
+        answers = rows(process.stdout)
         self.assertEqual(len(answers), len(lines))
         return answers
 
@@ -209,6 +265,36 @@ class RecipeModelTest(unittest.TestCase):
                                 'a..c', 'a1.b.c.', 'a_.b.c', 'a.b.' + 'c' * 156, 'a.b.' + 'c' * 157,
                                 'org.example.Inner'],
             (*CHAIN, 'exit_group'): ['x' * 128, 'x' * 129, 'A._:-', '.a', 'a/b'],
+            ('packages', 'directory'): ['x' * 512, 'x' * 513, '/a', 'a/../b', 'a b'],
+            ('packages', 'install', 0): ['ab', 'a', 'ab:arm64', 'ab=1:2~x', 'ab=', 'ab:i386=1'],
+            ('packages', 'require_local', 0): ['ab', 'a', 'ab:arm64', 'ab=1:2~x', 'ab=', 'ab:i386=1'],
+            ('packages', 'snapshots', 0, 'directory'): ['x' * 31, 'x' * 32, 'a/b', 'second'],
+            ('packages', 'snapshots', 0, 'manifest_sha256'): ['a' * 63, 'a' * 65, 'A' * 64, 'g' * 64, 'a' * 64 + '\n',
+                                                              '\u0661' * 32],
+            (*REPOSITORY, 'id'): ['x' * 31, 'x' * 32, 'a.b', 'armored'],
+            (*REPOSITORY, 'suite'): ['x' * 31, 'x' * 32, 'stable-updates', 'stable/updates', 'Stable'],
+            (*REPOSITORY, 'components', 0): ['x' * 31, 'x' * 32, 'non-free', 'a b', 'extra'],
+            (*REPOSITORY, 'packages', 0): ['ab', 'ab=1', 'ab:i386', 'a', 'armored-tool', 'example-player'],
+            (*REPOSITORY, 'source_file'): ['a.sources', '9_.-.sources', '.sources', '_a.sources', 'A.sources',
+                                           'a/b.sources', 'a.sources.sources', 'a.sources\n', 'a.list',
+                                           'x' * 300 + '.sources'],
+            (*REPOSITORY, 'keyring'): [KEYRINGS + name for name in (
+                'a.gpg', 'a.asc', '9_.-.gpg', '.gpg', '_a.gpg', 'A.gpg', 'a/b.gpg', '../a.gpg', 'a.gpg.asc', 'a.gpg\n',
+                'a.pgp', 'x' * 300 + '.gpg')] + ['a.gpg', '/etc/apt/keyrings/a.gpg'],
+            (*KEY, 'fingerprint'): ['A' * size for size in (39, 40, 41, 63, 64, 65)] + [
+                'a' * 40, 'G' * 40, '0123456789' * 4, 'A' * 39 + '\n', '\u0661' * 20],
+            (*KEY, 'sha256'): ['a' * 63, 'a' * 65, 'A' * 64, 'g' * 64, 'a' * 64 + '\n'],
+            ('repositories', 1, 'key', 'armored'): [
+                ARMOR, ' ' + ARMOR, ARMOR[1:], ARMOR.lower(), ARMOR.replace('PUBLIC', 'PRIVATE'),
+                *(ARMOR + letter * (65536 - len(ARMOR) + more) for letter in 'x\u00e9' for more in (0, 1))],
+            ('repositories', 2, 'key', 'base64'): [
+                # Padding, unused bits and foreign characters.
+                'xg', 'xg=', 'xg===', 'xh==', 'x', 'x===', 'x=g=', 'xgA=', 'xgA', 'xgA==', 'xgB=', 'xgAA', 'xgAA=',
+                'xgAA====', '=', '====', '=xg=', 'xg==xg==', 'xg=A', 'xg==\n', 'xg\n==', ' xg==', 'xg+/', 'xg-_',
+                '\u00e9g==', '\u00e9\u00e9', 'x\0==',
+                # The first byte, in both formats of OpenPGP packets.
+                'xQ==', 'xw==', 'hg==', 'mA==', 'mQ==', 'mw==', 'lA==', 'nA==', 'GA==', 'Rg==', '/w==', 'AA==',
+                'xgAA' * 16384, 'xgAA' * 16384 + 'x', 'xgAA' * 16385],
         }
         document = full()
         self.compare(changed(document, (path, item)) for path, items in cases.items() for item in items)
@@ -232,11 +318,18 @@ class RecipeModelTest(unittest.TestCase):
             (*SYSTEM, 'hidden_launchers'): (256, 'm{}.desktop'), (*SYSTEM, 'hidden_autostart'): (256, 'm{}.desktop'),
             (*SYSTEM, 'hidden_application_packages'): (64, 'm{}'), (*MAIN, 'applications'): (2048, 'm{}'),
             (*MAIN, 'desktops'): (32, 'Desktop {}'),
+            ('packages', 'install'): (2048, 'm{}'), ('packages', 'require_local'): (2048, 'm{}'),
+            (*REPOSITORY, 'components'): (16, 'm{}'), (*REPOSITORY, 'packages'): (2048, 'm{}'),
         }
-        document = recipe()
+        document = recipe(packages={}, repositories=[repository('example')])
         self.assertEqual(self.compare(
             changed(document, (path, [name.format(number) for number in range(size)]))
             for path, (limit, name) in cases.items() for size in (limit, limit + 1)), (len(cases), len(cases)))
+
+        def rows(snapshots, repositories):
+            return recipe(repositories=[repository(f'r{number}') for number in range(repositories)], packages=dict(
+                snapshots=[dict(directory=f's{number}', manifest_sha256='0' * 64) for number in range(snapshots)]))
+        self.assertEqual(self.compare([rows(0, 0), rows(8, 32), rows(9, 32), rows(8, 33)]), (2, 2))
 
         def group(users, workspaces):
             rows = [workspace(f'w{number}') for number in range(workspaces)]
@@ -285,6 +378,152 @@ class RecipeModelTest(unittest.TestCase):
                 ('password', password), ('home_encryption', encryption), ('on_leave', leave), ('workstation', station))))
             for place in (MAIN, CHILD) for password in ('none', 'home', 'separate') for encryption in ('none', 'fscrypt')
             for leave in ('keep', 'close') for station in (False, True))
+
+    def test_urls_are_split_equally(self):
+        hosts = [
+            'example.invalid', 'EXAMPLE.invalid', '\u00e9.invalid', '%', 'a%b', 'a\\b', '',
+            # Ports are not checked.
+            'example.invalid:443', 'example.invalid:', 'example.invalid:port', ':443', 'a:b:c',
+            # User names and passwords can be empty.
+            '@', '@example.invalid', ':@example.invalid', 'git@example.invalid', 'git:@example.invalid',
+            'git:x@example.invalid', 'GIT@example.invalid', 'other@example.invalid', ':x@example.invalid',
+            'a@b@example.invalid', '@@example.invalid', 'git@', 'git@:22',
+            # Brackets
+            '[::1]', '[::1]:443', '[::1]:', '[::1]443', '[::1', '::1]', 'x[::1]', '[x]', '[]', '][', '[::1]]', '[[::1]]',
+            '[::1]:[', '[::1][::1]', 'git@[::1]', '[::1]@example.invalid', '[]@example.invalid', '[]@::1',
+            '[]@127.0.0.1', '[]@v1.x', ']@[::1', '[@::1]', '[@::1]:]',
+            # Addresses
+            '[127.0.0.1]', '[::]', '[:::]', '[:]', '[:1::2]', '[1::2:]', '[1::2::3]', '[12345::]', '[0000::]', '[::g]',
+            '[::\u0661]', '[1:2:3:4:5:6:7:8]', '[1:2:3:4:5:6:7]', '[1:2:3:4:5:6:7:8:9]', '[1:2:3:4:5:6:7::]',
+            '[::1:2:3:4:5:6:7]', '[1:2:3:4:5:6:7::8]', '[::1:2:3:4:5:6:7:8]', '[1:2:3:4:5:6:7:8::]',
+            '[::ffff:127.0.0.1]', '[::ffff:127.0.0.01]', '[::127.0.0.256]', '[::127.0.0]', '[::127.0.0.1:1]',
+            '[127.0.0.1::]', '[1:2:3:4:5:6:127.0.0.1]', '[1:2:3:4:5:6:7:127.0.0.1]', '[1:2:3:4:5::127.0.0.1]',
+            '[1:2:3:4:5:6::127.0.0.1]', '[::+1]', '[::1 ]',
+            '[fe80::1%eth0]', '[fe80::1%]', '[fe80::1%a%b]', '[%eth0]', '[fe80::1%\u00e9]', '[127.0.0.1%eth0]',
+            '[v1.x]', '[V1.x]', '[v.x]', '[v1.]', '[v1]', '[vg.x]', '[v1F.a:b]', '[v1..]',
+        ]
+        urls = [scheme + '://' + host + end for scheme in ('https', 'ssh') for host in hosts for end in ('', '/a')]
+        urls.extend(scheme + '://example.invalid' for scheme in (
+            'http', 'git', 'file', 'HTTPS', 'Ssh', 'sshx', 'git+ssh', '1https', '-https', 'https ', '\u00e9', '', '/', '//',
+            'https:', '\u017fsh'))
+        urls.extend('https://example.invalid' + end for end in (
+            '/', '///', '/a//', '?', '#', '/?', '/?/', '/?#', '/#?', '?a', '#a', '/a?b#c', '/#', '/##', '/a@b:c', '/[', '\\a',
+            '/%zz', '/a b', '/\u00e9', '/\uff0f', '/\x7f', '/\x1f', '/\x85', '/\u2003', '/\u200b', '/\t', '\t', '?\t', '#\t'))
+        urls.extend([
+            'https:example.invalid', 'https:/example.invalid', 'https:///example.invalid', '//example.invalid', ':',
+            '/srv/a://b', '//[://', '//a]b://', 'a://b://c', 'https://\\://example.invalid',
+            # Python removes some characters before it splits.
+            ' https://example.invalid', '\x01\x1f https://example.invalid', '\x7fhttps://example.invalid',
+            '\u00a0https://example.invalid', 'ht\ttps://example.invalid', 'https://\texample.invalid',
+            'https://gi\tt@example.invalid', 'ssh://gi\tt@example.invalid', 'https:/\t/example.invalid',
+            'https://[::\t1]', '\thttps://example.invalid', 'https://\t', 'https://\x01',
+        ])
+        document = full()
+        accepted, rejected = self.compare(changed(document, (path, url)) for url in urls for path in URLS)
+        self.assertGreater(accepted, 100)
+        self.assertGreater(rejected, 500)
+
+    def test_accepted_line_separators_stay_within_one_answer(self):
+        separators = '\x0b\x0c\x1c\x1d\x1e\x85\u2028\u2029'
+        documents = [changed(recipe(), ((*BASE, 'repository'), f'{start}/a{separator}b'))
+                     for start in ('/srv', 'https://example.invalid') for separator in separators]
+        self.assertEqual(self.compare(documents), (len(documents), 0))
+
+    def test_hosts_follow_the_compatibility_characters_of_python(self):
+        documents, document = [], recipe()
+        for point in range(0x80, 0x110000):
+            character = chr(point)
+            if unicodedata.normalize('NFKC', character) != character:
+                documents.append(changed(document, ((*BASE, 'repository'), f'https://a{character}b')))
+        accepted, rejected = self.compare(documents)
+        self.assertGreater(accepted, 1000)
+        self.assertGreater(rejected, 10)
+        # The user name counts too, but not the path.
+        self.compare(changed(full(), (path, url.format(character))) for character in '\uff0f\uff1f\uff03\uff20\uff1a\u2a74'
+                     for url in ('ssh://{}@example.invalid', 'https://example.invalid:{}', 'https://example.invalid/{}')
+                     for path in URLS)
+
+    def test_malformed_urls_share_one_message_without_input(self):
+        document = full()
+        documents = [changed(document, (path, url)) for path in URLS for url in (
+            'https://user:canary@[', 'https://canary]', 'https://[canary]', 'https://canary[::1]', 'https://[::1]canary',
+            'https://[::1%canary%]', 'https://[vcanary]', 'https://user:canary\uff0f@example.invalid',
+            'https://canary\u2100.invalid')]
+        self.assertEqual(self.compare(documents), (0, len(documents)))
+        self.assertEqual({*self.native([*map(json.dumps, documents)])}, {json.dumps({'error': MALFORMED},
+                                                                                    separators=(',', ':'))})
+
+    def test_repositories_own_distinct_names_equally(self):
+        def named(name, **fields):
+            return repository(name, packages=[f'{name}-package'], **fields)
+
+        accepted = [
+            [named('first'), named('second')],
+            [named('first', source_file='second.sources'), named('third')],
+            [named('first', keyring=f'{KEYRINGS}first.gpg'), named('second', keyring=f'{KEYRINGS}first.asc')],
+            # An explicit name frees the default one.
+            [named('karyo', source_file='other.sources')],
+            [named('karyo-archive', keyring=f'{KEYRINGS}other.gpg')],
+            [named('first', source_file='other.sources', keyring=f'{KEYRINGS}other.gpg'),
+             named('second', source_file='first.sources', keyring=f'{KEYRINGS}first.asc')],
+        ]
+        rejected = [
+            [named('first'), named('first')],
+            [repository('first'), repository('second', packages=['other', 'first-tool'])],
+            [named('first', source_file='second.sources'), named('second')],
+            [named('second'), named('first', source_file='second.sources')],
+            [named('first', source_file='a.sources'), named('second', source_file='a.sources')],
+            [named('first', keyring=f'{KEYRINGS}a.gpg'), named('second', keyring=f'{KEYRINGS}a.gpg')],
+            *([named('first', keyring=f'{KEYRINGS}second{end}'), named('second')] for end in ('.gpg', '.asc')),
+            *([named('second'), named('first', keyring=f'{KEYRINGS}second{end}')] for end in ('.gpg', '.asc')),
+            *([named(name)] for name in ('karyo', 'karyo-media', 'debian', 'karyo-archive', 'karyo-archive-keyring',
+                                         'debian-archive-keyring')),
+            *([named('first', source_file=f'{name}.sources')] for name in ('karyo', 'karyo-media', 'debian')),
+            *([named('first', keyring=KEYRINGS + name)] for name in (
+                'karyo-archive.gpg', 'karyo-archive-keyring.gpg', 'karyo-archive-keyring.asc',
+                'debian-archive-keyring.gpg')),
+        ]
+        self.assertEqual(self.compare(recipe(repositories=rows) for rows in accepted), (len(accepted), 0))
+        self.assertEqual(self.compare(recipe(repositories=rows) for rows in rejected), (0, len(rejected)))
+
+    def test_repositories_choose_one_key_source_equally(self):
+        sources = dict(url='https://packages.example.invalid/key.asc', armored=ARMOR, base64='xg==')
+        documents = [recipe(repositories=[repository('example', key={'fingerprint': fingerprint, **{
+                         name: sources[name] for name in names}})])
+                     for fingerprint in ('A' * 40, 'canary') for size in range(4)
+                     for names in itertools.combinations(sources, size)]
+        self.assertEqual(self.compare(documents), (3, 13))
+
+    def test_versions_conflict_equally_across_all_sections(self):
+        document = recipe(
+            person('owner', workspace('main'), workspace('research')), person('second', name='colleague'),
+            packages={}, files=[dict(user='owner', workspace='main', target='settings.json', value=dict(text='Example'))],
+            extensions=[dict(user='owner', workspace='main', package='other-tool', handler='org.example.Handler',
+                             input='settings.json')])
+        lists = [('packages', 'install'), ('packages', 'require_local'), (*MAIN, 'applications'),
+                 (*CHILD, 'applications'), ('users', 1, 'workspaces', 0, 'applications')]
+        extension = ('extensions', 0, 'package')
+
+        def select(path, selector):
+            return path, selector if path == extension else [selector]
+
+        others = ['example-tool', 'example-tool=1', 'example-tool:i386=1', 'example-tool=2', 'example-tool:i386=2']
+        pairs = list(itertools.combinations([*lists, extension], 2))
+        self.assertEqual(self.compare(
+            changed(document, select(first, 'example-tool=1'), select(second, other))
+            for first, second in pairs for other in others), (3 * len(pairs), 2 * len(pairs)))
+        self.assertEqual(self.compare(
+            changed(document, (path, ['example-tool', 'example-tool:amd64=1:2.0', f'example-tool:i386={version}']))
+            for path in lists for version in ('1:2.0', '1:2.1')), (len(lists), len(lists)))
+
+    def test_malformed_extensions_do_not_select_versions(self):
+        valid = dict(user='owner', workspace='main', package='example-tool=2', handler='canary', input='canary')
+        cases = [None, 'canary', {'package': 'example-tool=2'}, [None, 'canary', [], {}], [{'package': 'example-tool=2'}],
+                 [dict(valid, canary=None)], *([dict(valid, package=item)] for item in (None, 2, [], {}, '', 'canary=\0'))]
+        document = recipe(packages=dict(install=['example-tool=1']))
+        for answer in self.native([json.dumps(changed(document, (('extensions',), case))) for case in cases]):
+            self.assertIn('checked', json.loads(answer))
+            self.assertNotIn('canary', answer)
 
     def test_unchecked_rules_are_reported_and_never_returned(self):
         documents = [changed(full(), change) for change in UNCHECKED.values()]
