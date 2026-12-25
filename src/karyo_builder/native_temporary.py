@@ -140,7 +140,7 @@ def directory(prefix, parent=None):
     """Yield a private directory, by default among the temporary files of the system.
 
     It is removed afterwards in any case. The standalone repository and image stages use
-    this. They also support systems for which the program does not exist.
+    this. Systems for which the program does not exist get an ordinary temporary directory.
     """
     if sys.platform != 'linux':
         with tempfile.TemporaryDirectory(prefix=prefix, dir=parent) as path:

@@ -27,7 +27,7 @@ use serde::{Deserialize, Serialize};
 use super::{Failure, ARGUMENTS};
 
 #[path = "inputs/files.rs"]
-mod files;
+pub(super) mod files;
 
 use files::{transfer, Bounds, Directory, Fault, Identity};
 
@@ -107,7 +107,7 @@ pub(super) fn run(args: &[OsString], mut stream: UnixStream) -> Result<(), Failu
     send(&mut stream, &answer)
 }
 
-fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, Failure> {
+pub(super) fn receive<T: DeserializeOwned>(stream: &mut UnixStream) -> Result<T, Failure> {
     let mut size = [0; 4];
     stream.read_exact(&mut size)?;
     let size = u32::from_be_bytes(size);
@@ -138,7 +138,7 @@ fn send(stream: &mut UnixStream, answer: &[u8]) -> Result<(), Failure> {
 }
 
 /// Keeps errors of the system apart from files that were changed or replaced.
-fn refused(fault: Fault, message: &str) -> Failure {
+pub(super) fn refused(fault: Fault, message: &str) -> Failure {
     match fault {
         Fault::System(error) => error.into(),
         _ => Failure::new(message),

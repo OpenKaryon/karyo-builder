@@ -68,7 +68,7 @@ pub fn render_summary(checked: &PartialDistribution) -> String {
 ///
 /// JSON has these characters only within strings, where serde_json has already
 /// escaped the other control characters in the same way as Python.
-fn escape(text: &str) -> String {
+pub fn escape(text: &str) -> String {
     let mut result = String::with_capacity(text.len());
     for character in text.chars() {
         if character.is_ascii() && character != '\x7f' {

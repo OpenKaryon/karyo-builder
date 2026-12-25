@@ -8,13 +8,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path};
 
-use rustix::fs::{open, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
+use rustix::fs::{chmodat, open, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
 use sha2::{Digest, Sha256};
 
 const BLOCK: usize = 256 * 1024;
 
 /// The reason why a file cannot be used. Only the caller knows a suitable message.
-pub(super) enum Fault {
+pub(crate) enum Fault {
     /// Its size or number of links is outside the bounds.
     Unsuitable,
     Truncated,
@@ -33,14 +33,14 @@ impl From<io::Error> for Fault {
 }
 
 /// What a file must fulfill at the moment when its transfer begins.
-pub(super) struct Bounds {
-    pub(super) smallest: u64,
-    pub(super) largest: u64,
-    pub(super) single_link: bool,
+pub(crate) struct Bounds {
+    pub(crate) smallest: u64,
+    pub(crate) largest: u64,
+    pub(crate) single_link: bool,
 }
 
 impl Bounds {
-    pub(super) const NONE: Self = Self {
+    pub(crate) const NONE: Self = Self {
         smallest: 0,
         largest: u64::MAX,
         single_link: false,
@@ -53,31 +53,31 @@ impl Bounds {
 }
 
 /// The checksum and size of the bytes that were really read.
-pub(super) struct Identity {
-    pub(super) sha256: String,
-    pub(super) bytes: u64,
+pub(crate) struct Identity {
+    pub(crate) sha256: String,
+    pub(crate) bytes: u64,
 }
 
 /// An open directory. Renaming it or a parent does not redirect later operations.
 ///
 /// The descriptor only gives access to names, so that a parent directory needs no more
 /// permissions than for an ordinary path.
-pub(super) struct Directory(OwnedFd);
+pub(crate) struct Directory(OwnedFd);
 
 impl Directory {
     /// Opens a directory, which must not itself be a symbolic link.
-    pub(super) fn open(path: &Path) -> io::Result<Self> {
+    pub(crate) fn open(path: &Path) -> io::Result<Self> {
         Ok(Self(open(path, Self::flags(), Mode::empty())?))
     }
 
     /// Opens a directory like an ordinary path, through any links.
-    pub(super) fn follow(path: &Path) -> io::Result<Self> {
+    pub(crate) fn follow(path: &Path) -> io::Result<Self> {
         let flags = Self::flags().difference(OFlags::NOFOLLOW);
         Ok(Self(open(path, flags, Mode::empty())?))
     }
 
     /// Opens an absolute path step by step. `None` means that some part is a link.
-    pub(super) fn without_links(path: &Path) -> io::Result<Option<Self>> {
+    pub(crate) fn without_links(path: &Path) -> io::Result<Option<Self>> {
         if !path.is_absolute() {
             return Err(io::ErrorKind::InvalidInput.into());
         }
@@ -100,18 +100,24 @@ impl Directory {
         OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
     }
 
-    pub(super) fn enter(&self, name: &OsStr) -> io::Result<Self> {
+    pub(crate) fn enter(&self, name: &OsStr) -> io::Result<Self> {
         Ok(Self(openat(&self.0, name, Self::flags(), Mode::empty())?))
     }
 
+    /// Lets every user list and enter this directory itself, whatever the umask.
+    pub(crate) fn open_to_everyone(&self) -> io::Result<()> {
+        let mode = Mode::from_raw_mode(0o755);
+        Ok(chmodat(&self.0, ".", mode, AtFlags::empty())?)
+    }
+
     /// Returns the type of an entry itself, not of the target of a link.
-    pub(super) fn kind(&self, name: &OsStr) -> io::Result<FileType> {
+    pub(crate) fn kind(&self, name: &OsStr) -> io::Result<FileType> {
         let status = statat(&self.0, name, AtFlags::SYMLINK_NOFOLLOW)?;
         Ok(FileType::from_raw_mode(status.st_mode))
     }
 
     /// Lists all names in the order of their bytes, which Python uses for text as well.
-    pub(super) fn names(&self) -> io::Result<Vec<OsString>> {
+    pub(crate) fn names(&self) -> io::Result<Vec<OsString>> {
         let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
         let readable = openat(&self.0, ".", flags, Mode::empty())?;
         let mut names = Vec::new();
@@ -128,7 +134,7 @@ impl Directory {
 
     /// Opens a regular file for reading. The type is checked first, because opening a
     /// device can have effects, and again for the file that was opened.
-    pub(super) fn regular(&self, name: &OsStr) -> Result<File, Fault> {
+    pub(crate) fn regular(&self, name: &OsStr) -> Result<File, Fault> {
         if self.kind(name)? != FileType::RegularFile {
             return Err(Fault::Changed);
         }
@@ -143,7 +149,7 @@ impl Directory {
     }
 
     /// Opens a regular file below this directory. No part of the path may be a link.
-    pub(super) fn descend(&self, path: &str) -> Result<File, Fault> {
+    pub(crate) fn descend(&self, path: &str) -> Result<File, Fault> {
         let Some((first, rest)) = path.split_once('/') else {
             return self.regular(OsStr::new(path));
         };
@@ -156,7 +162,7 @@ impl Directory {
 
     /// Copies an open file to a new name if it has the expected checksum. A refused copy
     /// is removed again.
-    pub(super) fn store(
+    pub(crate) fn store(
         &self,
         name: &OsStr,
         file: &File,
@@ -187,7 +193,7 @@ impl Directory {
 ///
 /// The bounds apply to the same metadata that limits the read. The output therefore never
 /// receives more bytes than they allow, even if the file grows after the check.
-pub(super) fn transfer(
+pub(crate) fn transfer(
     mut file: &File,
     output: impl Write,
     bounds: &Bounds,

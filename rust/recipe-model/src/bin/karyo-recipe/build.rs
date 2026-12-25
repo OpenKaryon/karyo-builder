@@ -37,7 +37,7 @@ use sha2::{Digest, Sha256};
 use super::{Failure, ARGUMENTS};
 
 #[path = "build/channel.rs"]
-mod channel;
+pub(super) mod channel;
 #[path = "build/placement.rs"]
 mod placement;
 #[path = "build/workspace.rs"]

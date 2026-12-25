@@ -13,6 +13,8 @@
 //! karyo-recipe publish-tree STAGE DESTINATION
 //! karyo-recipe temporary OPERATION...
 //! karyo-recipe build-flow WORKSPACE OUTPUT WORK_ROOT GNUPG_HOME
+//! karyo-recipe record-repository STAGE
+//! karyo-recipe sign-apt ...
 //! ```
 //!
 //! All arguments are positional, so a path may begin with a dash. `validate` and
@@ -36,6 +38,9 @@
 //! `temporary` creates temporary directories, and `build-flow` decides about the order and
 //! the results of the stages of one distribution build. The modules `temporary` and `build`
 //! describe their protocols.
+//!
+//! `record-repository` checks and describes a generated unsigned APT repository, and
+//! `sign-apt` controls the signing of one. See the modules `repository` and `sign`.
 //!
 //! Every failure has the status 1 and one line of fixed text on standard error. It
 //! contains no path and no value of the recipe or the secrets.
@@ -64,8 +69,12 @@ mod inputs;
 mod plans;
 #[path = "karyo-recipe/publish.rs"]
 mod publish;
+#[path = "karyo-recipe/repository.rs"]
+mod repository;
 #[path = "karyo-recipe/secrets.rs"]
 mod secrets;
+#[path = "karyo-recipe/sign.rs"]
+mod sign;
 #[path = "karyo-recipe/temporary.rs"]
 mod temporary;
 
@@ -144,6 +153,10 @@ fn run(arguments: &[OsString]) -> Result<(), Failure> {
         [operation, rest @ ..] if operation == "build-flow" => {
             build::run(rest, anonymous_socket()?)
         }
+        [operation, rest @ ..] if operation == "record-repository" => {
+            repository::run(rest, anonymous_socket()?)
+        }
+        [operation, rest @ ..] if operation == "sign-apt" => sign::run(rest, anonymous_socket()?),
         _ => Err(Failure::new(ARGUMENTS)),
     }
 }

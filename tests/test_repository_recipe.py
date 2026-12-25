@@ -11,7 +11,6 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from karyo_builder import repository_container
 from karyo_builder.image import capture_repository
 from karyo_builder.repository import build_repository, file_inventory
 from karyo_builder.repository_recipe import capture_recipe
@@ -116,6 +115,10 @@ class RepositoryInputsTest(unittest.TestCase):
 class RepositoryStageTest(unittest.TestCase):
     files = ["dists/trixie/Release", "dists/trixie/main/binary-amd64/Packages",
              "pool/main/f/fixture/fixture_1.0_all.deb"]
+    # What the runner of the SDK image reports, including its own identity.
+    environment = {"distribution": {"ID": "debian", "VERSION_ID": "13", "VERSION_CODENAME": "trixie"},
+                   "reprepro": "reprepro: synthetic", "packages": ["dpkg=1.0", "reprepro=1.0"],
+                   "runner_sha256": "b" * 64}
 
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -129,8 +132,9 @@ class RepositoryStageTest(unittest.TestCase):
             "inputs": [{"path": "fixture_1.0_all.deb", "sha256": hashlib.sha256(b"fixture").hexdigest()}]}))
 
     def build(self, status=0, killed=False):
-        """Run the host stage around the real runner entry with synthetic reprepro output."""
+        """Run the host stage around a double of the SDK runner with synthetic reprepro output."""
         def generate(output):
+            output.mkdir()
             for name in self.files:
                 (output / name).parent.mkdir(parents=True)
                 (output / name).write_bytes(b"fixture")
@@ -140,17 +144,27 @@ class RepositoryStageTest(unittest.TestCase):
                     path.chmod(0o555)
             if status:
                 raise RuntimeError("synthetic reprepro failure")
-            (output.parent / "environment.json").write_text("{}")
+            (output.parent / "environment.json").write_text(json.dumps(self.environment))
             (output.parent / "binary-inputs.json").write_text("[]")
 
+        def runner(output):
+            """Like the program in the SDK image, open all directories even after a failure."""
+            try:
+                generate(output)
+            finally:
+                for path in (output, *output.rglob("*")):
+                    if path.is_dir():
+                        path.chmod(0o777)
+
         def native(invocation, **options):
+            self.invocation = invocation
             shared = mounts(invocation)
             inputs, exchange = shared["/input"], shared["/output"]
             self.modes = ([mode(exchange.parent), mode(exchange)],
                           {(path.is_dir(), mode(path)) for path in (inputs, *inputs.rglob("*"))})
-            with patch.object(repository_container, "generate", generate), contextlib.suppress(RuntimeError):
+            with contextlib.suppress(RuntimeError):
                 # A killed runner never reaches its own final step.
-                (generate if killed else repository_container.main)(exchange / "repository")
+                (generate if killed else runner)(exchange / "repository")
             return subprocess.CompletedProcess(invocation, status)
 
         image = json.dumps([{"Id": "sha256:" + "a" * 64, "Os": "linux", "Architecture": "amd64"}])
@@ -161,7 +175,7 @@ class RepositoryStageTest(unittest.TestCase):
             with (patch("karyo_builder.repository.command", return_value=image),
                   patch("subprocess.run", side_effect=native), contextlib.redirect_stdout(io.StringIO())):
                 build_repository(args)
-        except RuntimeError as caught:
+        except (RuntimeError, ValueError) as caught:
             error = caught
         finally:
             os.umask(previous)
@@ -178,6 +192,12 @@ class RepositoryStageTest(unittest.TestCase):
                           "manifest.json", "SHA256SUMS"})
         manifest = json.loads((published / "manifest.json").read_text())
         self.assertEqual([item["file"] for item in manifest["files"]], self.files)
+        # The runner is a program of the image and has another identity than the image itself.
+        image = "sha256:" + "a" * 64
+        self.assertEqual(self.invocation[-3:], ["--entrypoint", "/usr/local/bin/karyo-apt-index", image])
+        self.assertEqual(manifest["runner_sha256"], "b" * 64)
+        reported = {key: value for key, value in self.environment.items() if key != "runner_sha256"}
+        self.assertEqual(manifest["environment"], {"image_id": image, **reported})
         repository = published / "repository"
         self.assertEqual({(path.is_dir(), mode(path)) for path in (repository, *repository.rglob("*"))},
                          {(True, 0o755), (False, 0o644)})
@@ -209,6 +229,49 @@ class RepositoryStageTest(unittest.TestCase):
         self.assertFalse((failed / "manifest.json").exists())
         self.assertFalse((failed / "SHA256SUMS").exists())
 
+    def test_interruption_after_the_final_rename_keeps_the_result(self):
+        rename = Path.rename
+
+        def interrupt(path, target):
+            rename(path, target)
+            if target.name.startswith("karyo-repository-"):
+                raise RuntimeError("late interruption")
+
+        with patch.object(Path, "rename", interrupt):
+            published, error = self.build()
+        self.assertIn("late interruption", str(error))
+        self.assertTrue(published.name.startswith("karyo-repository-"))
+        self.assertTrue((published / "manifest.json").is_file())
+        self.assertTrue((published / "SHA256SUMS").is_file())
+
+    def test_a_runner_without_a_valid_identity_is_no_success(self):
+        valid = self.environment
+        for runner in (None, "", "B" * 64, "b" * 63, "sha256:" + "b" * 64, 1):
+            with self.subTest(runner=runner):
+                self.environment = dict(valid, runner_sha256=runner)
+                if runner is None:
+                    del self.environment["runner_sha256"]
+                self.assert_unrecorded("rebuild the SDK image")
+
+    def test_a_runner_cannot_replace_the_image_identity(self):
+        self.environment = dict(self.environment, image_id="sha256:" + "c" * 64)
+        self.assert_unrecorded("invalid build record")
+
+    def test_signed_or_empty_output_is_no_unsigned_repository(self):
+        for files in ([], ["dists/trixie/Release", "dists/trixie/main/InRelease"],
+                      ["dists/trixie/Release.gpg"]):
+            with self.subTest(files=files):
+                self.files = files
+                self.assert_unrecorded("must produce unsigned package indexes")
+
+    def assert_unrecorded(self, message):
+        """Expect a retained failure although the container itself has succeeded."""
+        failed, error = self.build()
+        self.assertIn(message, str(error))
+        self.assertTrue(failed.name.startswith(".failed-repository-"))
+        self.assertEqual({path.name for path in failed.iterdir()},
+                         {"build.log", "repository", "environment.json", "binary-inputs.json"})
+
 
 FINGERPRINT = "A" * 40
 
@@ -216,7 +279,11 @@ FINGERPRINT = "A" * 40
 def fake_gpg(args):
     """Stand in for gpg: the fixtures contain no keys or real signatures."""
     if "--output" in args:
-        Path(args[args.index("--output") + 1]).write_bytes(b"synthetic")
+        # An exported key begins with a public-key packet, here one with a single byte.
+        data = b"\x98\x01k" if "--export" in args else b"synthetic"
+        Path(args[args.index("--output") + 1]).write_bytes(data)
+    if "--show-keys" in args:
+        return "pub" + ":" * 10 + "\nfpr" + ":" * 9 + FINGERPRINT + ":\n"
     return "fpr" + ":" * 9 + FINGERPRINT + "\n[GNUPG:] VALIDSIG " + FINGERPRINT
 
 

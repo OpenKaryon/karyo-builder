@@ -10,8 +10,13 @@ import subprocess
 import sys
 import uuid
 
+import karyo_builder
 from karyo_builder.cli import mount
 
+# The Builder that runs this script, from a checkout or an installation. Both contain
+# the native helper beside the modules, and the container uses the same files.
+PACKAGE=Path(karyo_builder.__file__).resolve().parent
+RUNNER='/usr/local/bin/karyo-apt-index'
 
 PREPARE = r'''
 from pathlib import Path
@@ -47,6 +52,7 @@ for version in ('first','second'):
  assert (Parser().parsestr((paths[0]/'repository/dists/trixie/Release').read_text()).get('Valid-Until') is not None)==(spec['validity']=='rolling')
  assert hashlib.sha256((paths[0]/'unsigned-manifest.json').read_bytes()).hexdigest()==manifest['unsigned_manifest_sha256']
  assert manifest['signer_sha256']==hashlib.sha256(Path('/builder/karyo_builder/repository_sign.py').read_bytes()).hexdigest()
+ assert manifest['native_signer_sha256']==hashlib.sha256(Path('/builder/karyo_builder/karyo-recipe').read_bytes()).hexdigest()
  assert not any('private-keys' in p.as_posix() for p in paths[0].rglob('*'))
 key=Path('/usr/share/keyrings/karyo-repository-qa.gpg');shutil.copyfile(signed[0]/'repository/archive-keyring.gpg',key);key.chmod(0o644)
 for p in Path('/etc/apt/sources.list.d').iterdir():
@@ -74,14 +80,21 @@ def main():
     root=Path(args.output).resolve();root.mkdir(parents=True,exist_ok=False)
     image=json.loads(subprocess.check_output(['docker','image','inspect',args.image],text=True))[0]
     assert image['Os']=='linux' and image['Architecture']=='amd64'
-    image_id=image['Id'];inputs=root/'inputs';inputs.mkdir();snapshots=root/'snapshots';snapshots.mkdir();consumer=root/'consumer';consumer.mkdir()
+    image_id=image['Id']
+    # Without arguments, the helper only names its usage error. Anything else means that it
+    # is missing or was built for another distribution than the container.
+    helper=subprocess.run(['docker','run','--rm','--network=none','--mount',mount(PACKAGE,'/builder/karyo_builder'),'--entrypoint','/builder/karyo_builder/karyo-recipe',image_id],capture_output=True,text=True,timeout=120)
+    if (helper.returncode,helper.stderr)!=(1,'karyo-builder: the internal recipe helper received unsupported arguments\n'):
+        raise RuntimeError('karyo-recipe beside '+str(PACKAGE)+' does not run in the SDK image; build it on Debian 13 first')
+    runner=subprocess.check_output(['docker','run','--rm','--network=none','--entrypoint','sha256sum',image_id,RUNNER],text=True).split()[0]
+    inputs=root/'inputs';inputs.mkdir();snapshots=root/'snapshots';snapshots.mkdir();consumer=root/'consumer';consumer.mkdir()
     def execute(argv,log,*,data=None,env=None,timeout=120):
         p=subprocess.run(argv,input=data,capture_output=True,env=env,timeout=timeout)
         (root/log).write_bytes(p.stdout+p.stderr)
         if p.returncode:raise RuntimeError('Repository acceptance failed; see '+str(root/log))
     execute(['docker','run','--rm','-i','--network=none','--memory=512m','--cpus=1','--mount',mount(inputs,'/output',readonly=False),'--entrypoint','python3',image_id,'-'],'prepare.log',data=PREPARE.encode())
     source_files=sorted(p for p in inputs.iterdir() if p.suffix!='.deb')
-    env=dict(os.environ,PYTHONPATH=str(Path(__file__).resolve().parents[2]/'src'))
+    env=dict(os.environ,PYTHONPATH=str(PACKAGE.parent))
     recipe={'schema':1,'codename':'trixie','component':'main','architecture':'amd64','origin':'Karyo QA','label':'Karyo QA'}
     if args.media:recipe['validity']={'kind':'installation-media'}
     for label,version in (('first','1.0-1'),('second','1.1-1')):
@@ -90,14 +103,14 @@ def main():
         path=root/(label+'.json');path.write_text(json.dumps(recipe,indent=2)+'\n')
         before=set(snapshots.iterdir());execute([sys.executable,'-m','karyo_builder','repository',str(path),'--image',args.image,'--output',str(snapshots)],label+'-repository.log',env=env)
         new=set(snapshots.iterdir())-before;assert len(new)==1 and next(iter(new)).name.startswith('karyo-repository-')
+        manifest=json.loads((next(iter(new))/'manifest.json').read_text());assert manifest['runner_sha256']==runner and manifest['environment']['image_id']==image_id
         recipe[label]=next(iter(new)).name
         # Labels are controller metadata, not fields in the repository schema.
         if label=='first':first=recipe.pop('first')
         else:second=recipe.pop('second')
     (consumer/'acceptance-inputs.json').write_text(json.dumps({'first':first,'second':second,'validity':'installation-media' if args.media else 'rolling'})+'\n')
     name='karyo-repository-qa-'+uuid.uuid4().hex[:12]
-    source=Path(__file__).resolve().parents[2]/'src'
-    identity=subprocess.check_output(['docker','run','-d','--name',name,'--network=none','--cpus=1','--memory=512m','--pids-limit=128','--tmpfs','/tmp:rw,nosuid,nodev,size=128m','--mount',mount(source,'/builder'),'--mount',mount(snapshots,'/snapshots'),'--mount',mount(consumer,'/output',readonly=False),'--env','PYTHONPATH=/builder','--env','DEBIAN_FRONTEND=noninteractive',image_id,'sleep','infinity'],text=True).strip()
+    identity=subprocess.check_output(['docker','run','-d','--name',name,'--network=none','--cpus=1','--memory=512m','--pids-limit=128','--tmpfs','/tmp:rw,nosuid,nodev,size=128m','--mount',mount(PACKAGE,'/builder/karyo_builder'),'--mount',mount(snapshots,'/snapshots'),'--mount',mount(consumer,'/output',readonly=False),'--env','PYTHONPATH=/builder','--env','DEBIAN_FRONTEND=noninteractive',image_id,'sleep','infinity'],text=True).strip()
     (root/'container.json').write_text(json.dumps({'id':identity,'name':name,'image_id':image_id},indent=2)+'\n')
     execute(['docker','exec','-i',identity,'python3','-'],'signed-apt.log',data=CONSUME.encode(),timeout=180)
     assert json.loads((consumer/'result.json').read_text())['signed_apt_install_upgrade_purge']

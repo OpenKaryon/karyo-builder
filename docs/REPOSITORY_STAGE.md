@@ -47,22 +47,43 @@ docker build -t karyo-builder-repository:trixie environments/repository-debian13
 karyo-builder repository repository.json --image karyo-builder-repository:trixie --output out/repositories
 ```
 
-SDK preparation downloads declared distribution tools. The actual repository
-operation runs without networking, with one CPU, a 768 MiB memory limit and
-read-only captured inputs. It invokes native reprepro for binary/source import,
-index export, repository checks and pool verification. It does not execute
-input package maintainer scripts. Private repository databases/configuration
-stay in the disposable container; exported APT data is under repository/.
+SDK preparation downloads declared distribution tools and installs the runner
+`/usr/local/bin/karyo-apt-index`, a Rust program, into the image. Builder starts
+exactly this file and copies no program or script from the host. **Rebuild the
+SDK image when you update Builder from a version with a Python runner:** an older
+image has no such file, so the command fails with status 127 and the reason in
+`build.log`. There is no fallback.
+
+The actual repository operation runs without networking, with one CPU, a 768 MiB
+memory limit and read-only captured inputs. It invokes native reprepro for
+binary/source import, index export, repository checks and pool verification. It
+does not execute input package maintainer scripts. Private repository
+databases/configuration stay in the disposable container; exported APT data is
+under repository/.
+
+After the container has succeeded, the `karyo-recipe` program of the installed
+Builder [checks the results](RECIPE_MODEL.md#unsigned-repositories). It refuses
+links, signatures and incomplete records, hashes every file, and writes
+manifest.json and SHA256SUMS. In a checkout, build the program first with
+`python3 setup.py build_ext --inplace`.
 
 The SDK tag resolves to an immutable image ID. Input basenames/hashes, parsed
 binary identities, native tool/environment inventory, runner identity and index
 hashes are recorded. Private host paths are omitted from the resolved recipe.
+The manifest distinguishes two identities:
+
+- `environment.image_id` is the image that Docker has resolved and started.
+- `runner_sha256` is the hash of the runner executable, as it reports itself in
+  `environment.json`. Earlier versions recorded the hash of a Python script here.
+  Builder checks only the form of this value. Trust in it depends on the image, so
+  use an SDK image that you have built yourself.
 
 Output is karyo-repository-<job>/ with repository/, manifest.json, SHA256SUMS
 and logs. Success means native unsigned index generation passed. The manifest
 explicitly records signatures absent and APT installation not run. It is not
 an authenticated publishable release and is not silently marked trusted=yes.
-A failed stage retains its partial inputs/logs under a failed result name.
+A failed stage retains its partial inputs/logs under a failed result name,
+without manifest.json and SHA256SUMS.
 
 ## Separate signing
 
@@ -84,10 +105,19 @@ key, and exports only the public archive-keyring.gpg. Private keys are neither
 copied into a build SDK nor written into the result. Signing output and the
 key home must remain separate.
 
+`karyo-recipe` controls this process, too. Python only starts gpg and writes the
+final records; the Rust program decides whether each result is acceptable. This
+includes the exported key: gpg reads archive-keyring.gpg back with `--show-keys`,
+and the program refuses the result unless the file is public key material with the
+selected fingerprint. Signing therefore needs the installed program, but no SDK
+image.
+
 Output is karyo-signed-repository-<job>/ with the signed APT tree, captured
 unsigned-manifest.json, signing manifest and checksums. The signing record
-binds the original manifest, signer source identity, selected key, actual
-signature identities and resulting files. The original unsigned snapshot stays
+binds the original manifest, signer identities, selected key, actual
+signature identities and resulting files. `signer_sha256` is still the hash of
+the Python adapter `repository_sign.py`, and `native_signer_sha256` is the hash
+of the `karyo-recipe` executable. The original unsigned snapshot stays
 unchanged. Signature creation does not imply an APT install or dependency
 closure pass; those are separately recorded acceptance results.
 
@@ -108,10 +138,15 @@ remain intact when caching or reducing an installation image.
 
 ## Ordinary acceptance
 
-Run with PYTHONPATH=src in a source checkout or an installed Builder:
+Run with PYTHONPATH=src in a source checkout or an installed Builder. Both need
+`karyo-recipe` beside the modules. The acceptance driver also runs it inside the
+Debian 13 container, so build it on Debian 13; a program from a newer distribution
+may not start there. The driver checks this first, and compares `runner_sha256`
+with the runner in the image.
 
 ```sh
 python -m unittest discover -s tests -p test_repository_recipe.py
+python -m unittest discover -s tests -p test_native_repository.py
 python tests/acceptance/check-repository.py --image karyo-builder-repository:trixie --output out/repository-acceptance
 # Same genuine APT lifecycle with explicit installation-media metadata:
 python tests/acceptance/check-repository.py --image karyo-builder-repository:trixie --media --output out/repository-media-acceptance

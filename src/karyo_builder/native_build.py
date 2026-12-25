@@ -65,9 +65,9 @@ def coordinate(workspace, output, work_root, gnupg_home, digest, stages):
     fetch returns the digest of the recipe that it has captured; other results are
     ignored. An exception of a stage ends the program and is passed on unchanged.
     """
-    with (_started(workspace, output, work_root, gnupg_home) as (process, stream),
+    with (started('build-flow', workspace, output, work_root, gnupg_home) as (process, stream),
           selectors.DefaultSelector() as selector):
-        conversation = _Conversation(process, stream, selector)
+        conversation = Conversation(process, stream, selector)
         conversation.send({'configuration_sha256': digest})
         for name, fields in STAGES.items():
             request = conversation.receive(name, fields)
@@ -86,11 +86,16 @@ def coordinate(workspace, output, work_root, gnupg_home, digest, stages):
     return request['revision']
 
 
-class _Conversation:
-    """The messages from and to one running program."""
+class Conversation:
+    """The messages from and to one running program, also for native_sign.py.
 
-    def __init__(self, process, stream, selector):
+    A patient conversation waits for each request without a time limit, because the program
+    may read large files before it. Everything else keeps its limit.
+    """
+
+    def __init__(self, process, stream, selector, *, refusals=REFUSALS, largest=MAX_MESSAGE, patient=False):
         self.process, self.stream, self.selector = process, stream, selector
+        self.refusals, self.largest, self.patient = refusals, largest, patient
         self.errors = bytearray()
         self.deadline = 0
         selector.register(stream, selectors.EVENT_READ)
@@ -106,8 +111,13 @@ class _Conversation:
     def receive(self, name, fields):
         """Return the fields of the next request, which must ask for this stage."""
         with self.step():
+            if self.patient:
+                self.deadline = None
+                while self.stream not in self.poll():
+                    pass
+                self.deadline = time.monotonic() + native_recipe.TIMEOUT
             size = int.from_bytes(self.read(4), 'big')
-            if size > MAX_MESSAGE:
+            if size > self.largest:
                 raise OSError
             data = self.read(size)
             value = json.loads(data.decode('utf-8'))
@@ -153,7 +163,7 @@ class _Conversation:
             error = native_recipe.failure(self.settle(), self.errors)
         except (OSError, subprocess.SubprocessError):
             return RuntimeError(BROKEN)
-        if isinstance(error, ValueError) and str(error) not in REFUSALS:
+        if isinstance(error, ValueError) and str(error) not in self.refusals:
             return RuntimeError(BROKEN)
         return error
 
@@ -161,7 +171,7 @@ class _Conversation:
         data = bytearray()
         while len(data) < size:
             if self.stream in self.poll():
-                chunk = self.stream.recv(size - len(data))
+                chunk = self.stream.recv(min(size - len(data), MAX_MESSAGE))
                 if not chunk:
                     raise EOFError
                 data += chunk
@@ -176,8 +186,10 @@ class _Conversation:
 
     def poll(self):
         """Return what is ready. Always read diagnostics, so that they cannot block the program."""
-        remaining = self.deadline - time.monotonic()
-        ready = [key.fileobj for key, _ in self.selector.select(remaining)] if remaining > 0 else []
+        remaining = None if self.deadline is None else self.deadline - time.monotonic()
+        if remaining is not None and remaining <= 0:
+            raise TimeoutError
+        ready = [key.fileobj for key, _ in self.selector.select(remaining)]
         if not ready:
             raise TimeoutError
         if self.process.stderr in ready:
@@ -191,7 +203,7 @@ class _Conversation:
 
 
 @contextmanager
-def _started(*paths):
+def started(operation, *paths):
     """Run the program, and leave no process behind, even after an interrupt."""
     try:
         ours, theirs = socket.socketpair()
@@ -200,7 +212,7 @@ def _started(*paths):
     with ours:
         with theirs:
             try:
-                process = subprocess.Popen([native_recipe.PROGRAM, 'build-flow', *paths], stdin=subprocess.DEVNULL,
+                process = subprocess.Popen([native_recipe.PROGRAM, operation, *paths], stdin=subprocess.DEVNULL,
                                            stdout=theirs, stderr=subprocess.PIPE, env={})
             except (OSError, subprocess.SubprocessError):
                 raise RuntimeError(BROKEN) from None

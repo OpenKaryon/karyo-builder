@@ -1,4 +1,4 @@
-# Rust recipe model, seventh stage
+# Rust recipe model, eighth stage
 
 `rust/recipe-model` is the native validation of the
 [distribution recipe](DISTRIBUTION_YAML.md), schema 1. It checks every section of a
@@ -7,7 +7,8 @@ recipe and turns it into typed values. Its program `karyo-recipe` reads the reci
 secret fields that a recipe selects, handles files among the captured build inputs, forms
 the plans of a prepared build, exports seeds and publishes both kinds of directories. It
 controls the course of `build`, and creates its workspace and the temporary directories of
-the distribution commands.
+the distribution commands. For the separate [repository stage](REPOSITORY_STAGE.md), it
+records unsigned repositories and controls their signing.
 
 Python still parses the command line, checks the native host, and contains the stages
 themselves: it runs Git, APT, Docker, GnuPG and live-build, and adds the APT sources and the
@@ -38,6 +39,8 @@ The program is an internal helper, and its arguments can change with any version
 | `publish-tree STAGE DESTINATION` | the stage under its final, vacant name, for Builder only |
 | `build-flow WORKSPACE OUTPUT WORK_ROOT GNUPG_HOME` | the [control of a build](#build-control), for Builder only |
 | `temporary ...` | private temporary directories, for Builder only |
+| `record-repository STAGE` | the [manifest and checksums of an unsigned repository](#unsigned-repositories), for Builder only |
+| `sign-apt ...` | the control of [repository signing](REPOSITORY_STAGE.md#separate-signing), for Builder only |
 
 Every failure has exit status 1 and one line on standard error. The line contains fixed
 text and list positions, never a path or a value from the recipe or the secrets file.
@@ -169,6 +172,39 @@ the output of a stage. Stage failures keep the fixed messages of
 `karyo_builder/distribution_build.py`. Refusals of the program itself are shown only if they
 are in `REFUSALS`. Builder waits at most two minutes for each message of the program, but
 without a limit for a stage.
+
+### Unsigned repositories
+
+`record-repository` needs the same kind of socket. `STAGE` is the staging directory of the
+`repository` command, after the SDK container has succeeded and Builder has collected its
+output. The request has the same form as for `compile-tree` and exactly these fields:
+
+| Field | Contents |
+| --- | --- |
+| `builder_version` | the version of Builder |
+| `image_id` | the immutable identity of the SDK image, `sha256:...` |
+| `recipe_sha256` | the SHA256 digest of the original recipe file |
+| `configuration` | the resolved recipe without its inputs |
+| `inputs` | the captured inputs |
+
+The program lists and hashes all files below `repository`. It refuses links, an empty
+repository and any `InRelease` or `Release.gpg`. It reads `environment.json`,
+`binary-inputs.json` and `build.log`, and requires a `runner_sha256` of 64 lowercase
+hexadecimal digits in the environment. The manifest has this value in its own field and not
+in `environment`, which describes the image. An environment that states an `image_id` itself
+is refused.
+
+The program then creates `manifest.json` and `SHA256SUMS` and answers `OK` with a line feed.
+It never replaces an existing file. The manifest has the same fields, order and bytes as the
+one that Python wrote before. JSON input with fractions, integers beyond 64 bits or repeated
+fields is refused. The limits are 64 MiB for the request and each record, 262,144 files and
+a directory depth of 128.
+
+`karyo_builder/native_repository.py` is the other side, with its own list `REFUSALS`. Python
+still captures the recipe, starts Docker and renames the finished directory. After a failure
+or an interrupt it stops the program, removes both files and keeps the rest as a failed
+result. The function `file_inventory` in `karyo_builder/repository.py` remains for the image
+and publication stages.
 
 ## Scope
 
@@ -315,6 +351,11 @@ late errors must not leave a stage behind or remove anything that was already pu
 send malformed or early messages, stall, or claim success and then fail. It also gives the
 program itself invalid messages. `test_distribution_build.py` runs the `build` command with the
 program and checks the paths, digests, retained directories and messages.
+
+`test_native_repository.py` contains the earlier Python code for the manifest of an unsigned
+repository and compares the exact bytes. It also covers incomplete SDK records and failing
+replacements of the program. `test_repository_recipe.py` runs the whole `repository` command
+with a double of Docker.
 
 All of these tests work offline with synthetic data. None of them fetches a source, starts a
 container, signs with a key or builds an image, so they show nothing about the real stages.

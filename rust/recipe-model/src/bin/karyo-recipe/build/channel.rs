@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Messages between Builder and the build flow.
+//! Messages between Builder and the build flow, which signing uses as well.
 //!
 //! Each message is a length as four bytes in big-endian order and as many bytes of data:
-//! one JSON object of at most 64 KiB. The two sides take turns, so data that arrives before
-//! its request is an error. Otherwise it could count as the answer for a later stage.
+//! one JSON object of at most 64 KiB, unless the operation has another limit. The two sides
+//! take turns, so data that arrives before its request is an error. Otherwise it could count
+//! as the answer for a later stage.
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -17,16 +18,21 @@ const MAX_MESSAGE: usize = 64 * 1024;
 /// The limit for the transfer of one message, not for the work of a stage.
 const TIMEOUT: Duration = Duration::from_secs(120);
 
-pub(super) struct Channel(UnixStream);
+/// A stream and the largest message in both directions.
+pub(crate) struct Channel(UnixStream, usize);
 
 impl Channel {
-    pub(super) fn new(stream: UnixStream) -> io::Result<Self> {
+    pub(crate) fn new(stream: UnixStream) -> io::Result<Self> {
+        Self::with_limit(stream, MAX_MESSAGE)
+    }
+
+    pub(crate) fn with_limit(stream: UnixStream, largest: usize) -> io::Result<Self> {
         stream.set_write_timeout(Some(TIMEOUT))?;
-        Ok(Self(stream))
+        Ok(Self(stream, largest))
     }
 
     /// Receives the message that Builder sends without a request.
-    pub(super) fn begin<T: DeserializeOwned>(&mut self) -> Result<T, Failure> {
+    pub(crate) fn begin<T: DeserializeOwned>(&mut self) -> Result<T, Failure> {
         let mut size = [0; 4];
         let deadline = Instant::now() + TIMEOUT;
         self.fill(&mut size, deadline)?;
@@ -34,7 +40,7 @@ impl Channel {
     }
 
     /// Requests a stage and waits for its answer as long as the stage takes.
-    pub(super) fn ask<T: DeserializeOwned>(
+    pub(crate) fn ask<T: DeserializeOwned>(
         &mut self,
         request: &impl Serialize,
     ) -> Result<T, Failure> {
@@ -53,7 +59,7 @@ impl Channel {
     }
 
     /// Sends the last message. Builder does not have to keep its own direction open.
-    pub(super) fn finish(mut self, message: &impl Serialize) -> Result<(), Failure> {
+    pub(crate) fn finish(mut self, message: &impl Serialize) -> Result<(), Failure> {
         self.is_open()?;
         self.send(message)
     }
@@ -75,7 +81,7 @@ impl Channel {
         let data = serde_json::to_vec(message).map_err(io::Error::from)?;
         let size = u32::try_from(data.len())
             .ok()
-            .filter(|_| data.len() <= MAX_MESSAGE)
+            .filter(|_| data.len() <= self.1)
             .ok_or_else(|| Failure::new(ARGUMENTS))?;
         let mut frame = size.to_be_bytes().to_vec();
         frame.extend(data);
@@ -89,7 +95,7 @@ impl Channel {
         deadline: Instant,
     ) -> Result<T, Failure> {
         let size = u32::from_be_bytes(size) as usize;
-        if size > MAX_MESSAGE {
+        if size > self.1 {
             return Err(Failure::new(ARGUMENTS));
         }
         let mut data = vec![0; size];
@@ -117,7 +123,7 @@ impl Channel {
 }
 
 /// Reads one JSON object. Its errors could quote the data, so there is only `None`.
-pub(super) fn object<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
+pub(crate) fn object<T: DeserializeOwned>(data: &[u8]) -> Option<T> {
     // Without this check, an array could have the fields of a struct in their order.
     if data.starts_with(b"{") {
         serde_json::from_slice(data).ok()

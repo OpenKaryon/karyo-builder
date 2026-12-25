@@ -125,6 +125,21 @@ result = build_distribution(SimpleNamespace(
     image=lambda arguments: stages.append('image'), native=lambda: None)
 print(json.dumps([result, stages]))
 '''
+# Stands in for Docker and for the runner of the repository SDK.
+DOCKER = f'''#!{sys.executable} -IS
+import json, sys
+from pathlib import Path
+if sys.argv[1:3] == ['image', 'inspect']:
+    print(json.dumps([{{'Id': 'sha256:' + 'c' * 64, 'Os': 'linux', 'Architecture': 'amd64'}}]))
+    sys.exit()
+assert sys.argv[-3:] == ['--entrypoint', '/usr/local/bin/karyo-apt-index', 'sha256:' + 'c' * 64]
+output, = [Path(item.split('source=')[1].split(',target=')[0]) for item in sys.argv if item.endswith(',target=/output')]
+release = output / 'repository/dists/trixie/Release'
+release.parent.mkdir(parents=True)
+release.write_text('synthetic')
+(output / 'environment.json').write_text(json.dumps({{'packages': [], 'runner_sha256': 'd' * 64}}))
+(output / 'binary-inputs.json').write_text('[]')
+'''
 REQUEST = {
     'base': {'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64', 'edition': 'standard', 'version': '0.1.0',
              'configuration_directory': 'live', 'archive_areas': ['main'], 'packages': ['linux-image-amd64'],
@@ -345,7 +360,8 @@ class DistributionTest(ViewTest):
         self.assertLessEqual({f'rust/recipe-model/src/bin/karyo-recipe/{name}'
                               for name in ('build.rs', 'build/channel.rs', 'build/placement.rs',
                                            'build/workspace.rs', 'inputs.rs', 'inputs/files.rs', 'plans.rs',
-                                           'plans/embedded.rs', 'plans/folder.rs', 'publish.rs', 'publish/seeds.rs', 'secrets.rs',
+                                           'plans/embedded.rs', 'plans/folder.rs', 'publish.rs', 'publish/seeds.rs',
+                                           'repository.rs', 'repository/json.rs', 'secrets.rs', 'sign.rs',
                                            'temporary.rs')},
                              self.files)
         self.assertLessEqual({'pyproject.toml', 'setup.py'}, self.files)
@@ -396,6 +412,38 @@ class DistributionTest(ViewTest):
         (site / RECIPE).chmod(0o755)
         self.assert_refuses_recipes(site, **search)
         self.assert_refuses_secrets(site, **search)
+
+    def repository(self, path, search):
+        """Run the repository command with a double of Docker, and return its results."""
+        folder = Path(tempfile.mkdtemp(dir=self.root)).resolve()
+        (folder / 'bin').mkdir()
+        (folder / 'bin/docker').write_text(DOCKER)
+        (folder / 'bin/docker').chmod(0o755)
+        (folder / 'example_1.0_all.deb').write_bytes(b'synthetic package')
+        (folder / 'repository.json').write_text(json.dumps({
+            'schema': 1, 'codename': 'trixie', 'component': 'main', 'architecture': 'amd64', 'origin': 'Example',
+            'label': 'Example', 'inputs': [{'path': 'example_1.0_all.deb',
+                                            'sha256': hashlib.sha256(b'synthetic package').hexdigest()}]}))
+        process = self.builder(path, 'repository', folder / 'repository.json', '--image', 'sdk',
+                               '--output', folder / 'out', PATH=f'{folder / "bin"}{os.pathsep}{search}')
+        return process, list((folder / 'out').iterdir())
+
+    def test_installed_wheel_records_repositories_without_a_fallback(self):
+        process, [result] = self.repository(self.site, os.environ['PATH'])
+        self.assertEqual((process.returncode, process.stderr), (0, ''))
+        self.assertTrue(result.name.startswith('karyo-repository-'))
+        manifest = json.loads((result / 'manifest.json').read_bytes())
+        self.assertEqual((manifest['status'], manifest['signatures'], manifest['runner_sha256']),
+                         ('success', 'absent', 'd' * 64))
+        self.assertEqual(manifest['environment'], {'image_id': 'sha256:' + 'c' * 64, 'packages': []})
+        for line in (result / 'SHA256SUMS').read_text().splitlines():
+            digest, name = line.split('  ')
+            self.assertEqual(hashlib.sha256((result / name).read_bytes()).hexdigest(), digest)
+        site, _, search = self.without(RECIPE)
+        process, results = self.repository(site, search['PATH'])
+        self.assertEqual(process.returncode, 1)
+        self.assertRegex(process.stderr, r'\Akaryo-builder: [^\n]+\n\Z')
+        self.assertFalse([path for path in results if path.name.startswith('karyo-repository-')])
 
     def test_editable_install_builds_the_programs_in_place(self):
         for program in PROGRAMS:

@@ -31,7 +31,7 @@ pub use files::{validate_document, ExactJson};
 pub use files::{Encoding as FileEncoding, ProvisionedFile, Source as FileSource};
 pub use output::Output;
 pub use packages::{Packages, Snapshot};
-pub use render::{render_normalized, render_plan, render_summary};
+pub use render::{escape as escape_json, render_normalized, render_plan, render_summary};
 pub use repositories::{Key, KeySource, Repository, RuntimeSource};
 pub use system::{Base, System};
 pub use users::{
