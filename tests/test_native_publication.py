@@ -469,6 +469,9 @@ class BridgeTest(PublicationTest):
     HEADER = f'''#!{sys.executable} -IS
 import json, os, signal, sys, time
 operation, *paths = sys.argv[1:]
+if operation == 'temporary':
+    # Only the operations under test are replaced, not the creation of the stage.
+    os.execv({native_recipe.PROGRAM!r}, [{native_recipe.PROGRAM!r}, *sys.argv[1:]])
 
 def receive():
     data = b''
@@ -503,7 +506,9 @@ def seed():
         start = subprocess.Popen
 
         def record(*arguments, **options):
-            self.commands.append((arguments, options))
+            # test_native_temporary.py covers this operation, but its process must end too.
+            if arguments[0][1] != 'temporary':
+                self.commands.append((arguments, options))
             self.processes.append(start(*arguments, **options))
             return self.processes[-1]
 

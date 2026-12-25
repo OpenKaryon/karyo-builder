@@ -4,11 +4,11 @@ from datetime import datetime, timezone
 import json
 from pathlib import Path
 import shutil
-import tempfile
 import uuid
 
 from . import __version__
 from .cli import command, discard_success, mount, open_exchange, run_container, sha256, share_inputs
+from .native_temporary import directory as temporary_directory
 from .repository_recipe import capture_recipe
 
 
@@ -36,8 +36,8 @@ def build_repository(args):
     staged = output / (".partial-repository-" + job)
     staged.mkdir()
     try:
-        with tempfile.TemporaryDirectory(prefix="karyo-repository-") as temporary:
-            inputs = Path(temporary) / "inputs"
+        with temporary_directory("karyo-repository-") as temporary:
+            inputs = temporary / "inputs"
             recipe, recipe_hash = capture_recipe(args.recipe, inputs)
             runner = Path(__file__).with_name("repository_container.py")
             shutil.copyfile(runner, inputs / "repository_container.py")

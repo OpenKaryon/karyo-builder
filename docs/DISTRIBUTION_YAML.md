@@ -126,8 +126,25 @@ must name its public signing fingerprint. Optional secrets/cache/base-checkout
 arguments have the same meaning as above. Signing credentials are never copied;
 the operator supplies an already available signing context. The source commit and
 confidential classification are bound to preflight and cannot change mid-job.
-Workflow-order tests replace the image stage: this frontend's development checks
-do not construct an ISO or claim image/installer acceptance.
+
+The [recipe program](RECIPE_MODEL.md#build-control) controls this build. It refuses
+overlapping or unsuitable paths first, creates the workspace with mode 0700 and requests
+each stage only after it has checked the previous one. The repository and signing stages
+must each leave exactly one complete result, which must not be a link and must have a
+[plain ASCII name](RECIPE_MODEL.md#build-control). After a failure or an interrupt, no
+later stage starts, and the workspace stays for inspection:
+
+| Below the workspace | Contents |
+| --- | --- |
+| `inputs/` | the capture |
+| `prepared/` | the internal recipes, the overlay and the source repository |
+| `unsigned/`, `signed/` | the repository snapshots, and failed attempts as `.failed-*` |
+
+A build cannot continue in an existing workspace. Select a new name for the next attempt,
+and remove old workspaces yourself. The stages have no time limit.
+
+Tests of the whole workflow replace the stages with synthetic doubles: this frontend's
+development checks do not construct an ISO or claim image/installer acceptance.
 
 ## Recipe program
 

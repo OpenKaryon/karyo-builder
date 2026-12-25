@@ -8,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import tempfile
 import uuid
 
 from . import __version__
@@ -18,6 +17,7 @@ from .architectures import foreign_architectures
 from .image_inputs import resolved_inputs, verify_media_access
 from .image_packages import package_plan, reconcile
 from .image_size import image_size_report
+from .native_temporary import directory as temporary_directory
 from .repository import file_inventory
 from .private_overlay import capture_private_overlay, merge_private_overlay, protect_private_artifacts
 
@@ -113,7 +113,7 @@ def capture_configuration(source, reference, directory, destination):
     # The selected source may itself be a subdirectory of its repository.
     selection = locate('--show-prefix') + directory
     archive = destination.absolute().parent / 'configuration.tar'
-    with tempfile.TemporaryDirectory(prefix='.configuration-git-', dir=archive.parent) as isolated:
+    with temporary_directory('.configuration-git-', archive.parent) as isolated:
         git, environment = isolated_git(isolated, objects, revision)
         # Git archive would silently export a submodule as an empty directory.
         entries = command([*git, 'ls-tree', '-r', revision, '--', selection], env=environment)

@@ -96,6 +96,35 @@ value, _ = load_distribution(sys.argv[1])
 with published(Path(sys.argv[2]), '.karyo-prepare-') as stage:
     compile_tree(stage, dict(json.loads(sys.argv[3]), recipe=value))
 '''
+# A whole build whose stages are doubles, so it needs neither root nor a virtual machine.
+BUILD = '''
+import hashlib, json, sys
+from pathlib import Path
+from types import SimpleNamespace
+from karyo_builder.distribution_build import build_distribution
+root, stages = Path(sys.argv[1]), []
+def fetch(configuration, destination, **_):
+    stages.append('fetch')
+    destination.mkdir()
+    (destination / 'capture.json').write_text('{}')
+    return {'configuration_sha256': hashlib.sha256(Path(configuration).read_bytes()).hexdigest()}
+def prepare(configuration, inputs, expected, destination, **_):
+    stages.append('prepare')
+    destination.mkdir()
+    (destination / 'build.json').write_text(json.dumps({'revision': 'b' * 40}))
+def complete(name):
+    def stage(arguments):
+        stages.append(name)
+        (arguments.output / name).mkdir()
+        (arguments.output / name / 'manifest.json').write_text('{}')
+    return stage
+result = build_distribution(SimpleNamespace(
+    configuration=root / 'distro.yaml', workspace=root / 'job', cache=None, base_checkout=None, secrets=None,
+    sdk_image='sdk', gnupg_home=root / 'keys', gpg='gpg', work_root=root / 'work', output=root / 'images'),
+    fetch=fetch, prepare=prepare, repository=complete('repository'), sign=complete('sign'),
+    image=lambda arguments: stages.append('image'), native=lambda: None)
+print(json.dumps([result, stages]))
+'''
 REQUEST = {
     'base': {'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64', 'edition': 'standard', 'version': '0.1.0',
              'configuration_directory': 'live', 'archive_areas': ['main'], 'packages': ['linux-image-amd64'],
@@ -237,7 +266,7 @@ class DistributionTest(ViewTest):
         return folder / 'seeds', ('export-seeds', recipe, '--secrets', secrets, '--output', folder / 'seeds')
 
     def assert_runs_without_pyyaml(self, path):
-        """Use the program for secrets, plans and package inputs as well as for recipes."""
+        """Use the program for secrets, plans, package inputs and builds as well as for recipes."""
         variables = self.without_pyyaml(path)
         recipe, _ = self.recipe()
         process = self.builder(path, 'validate', recipe, **variables)
@@ -269,6 +298,19 @@ class DistributionTest(ViewTest):
         self.assertEqual((process.returncode, process.stderr), (0, ''))
         self.assertEqual(json.loads(process.stdout), [{'path': 'packages/example_1.0_all.deb', 'sha256': digest}])
         self.assertEqual((folder / 'packages/example_1.0_all.deb').read_bytes(), data)
+        self.assert_controls_builds(path, **variables)
+
+    def assert_controls_builds(self, path, **variables):
+        """Expect the installed program to ask for every stage of a build."""
+        recipe, _ = self.recipe()
+        recipe.write_bytes(DOCUMENT + b'output: {signing_key: ' + b'A' * 40 + b'}\n')
+        folder = recipe.parent.resolve()
+        process = self.execute(path, sys.executable, '-c', BUILD, folder, **variables)
+        self.assertEqual((process.returncode, process.stderr), (0, ''))
+        self.assertEqual(json.loads(process.stdout), [
+            {'status': 'built', 'confidential': True, 'source_revision': 'b' * 40},
+            ['fetch', 'prepare', 'repository', 'sign', 'image']])
+        self.assertEqual({item.name for item in (folder / 'job').iterdir()}, {'inputs', 'prepared', 'unsigned', 'signed'})
 
     def assert_refuses_secrets(self, path, **variables):
         """Expect a safe error and no files from an export that is actually valid."""
@@ -301,8 +343,10 @@ class DistributionTest(ViewTest):
         self.assertEqual({name for name in self.files if name.startswith('rust/')}, sources)
         # The folder of these modules has the name of the program that they belong to.
         self.assertLessEqual({f'rust/recipe-model/src/bin/karyo-recipe/{name}'
-                              for name in ('inputs.rs', 'inputs/files.rs', 'plans.rs', 'plans/embedded.rs',
-                                           'plans/folder.rs', 'publish.rs', 'publish/seeds.rs', 'secrets.rs')},
+                              for name in ('build.rs', 'build/channel.rs', 'build/placement.rs',
+                                           'build/workspace.rs', 'inputs.rs', 'inputs/files.rs', 'plans.rs',
+                                           'plans/embedded.rs', 'plans/folder.rs', 'publish.rs', 'publish/seeds.rs', 'secrets.rs',
+                                           'temporary.rs')},
                              self.files)
         self.assertLessEqual({'pyproject.toml', 'setup.py'}, self.files)
         self.assertFalse({f'src/{program}' for program in PROGRAMS} & self.files)

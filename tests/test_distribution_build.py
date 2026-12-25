@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from karyo_builder import distribution_build, distribution_prepare, native_publication
+from karyo_builder import distribution_build, distribution_prepare, native_publication, native_recipe
 from karyo_builder.cli import main
 from karyo_builder.distribution_build import build_distribution
 from karyo_builder.distribution_inputs import encoded, sha256_bytes, write
@@ -84,16 +84,24 @@ class DistributionBuildTest(unittest.TestCase):
             def build(fetch, change):
                 build_distribution(SimpleNamespace(**{**valid, **change}), fetch=fetch, native=lambda: None)
 
-            for change in (dict(output=root / 'native/results'), dict(work_root=root / 'results/native'),
-                           dict(workspace=root / 'results/job'), dict(workspace=root / 'native/job'),
-                           dict(output=existing), dict(work_root=existing / 'native'),
-                           dict(work_root=root / 'native work'), dict(workspace=root / 'job,1'),
-                           dict(workspace=root / 'external-keys/job'), dict(workspace=root / 'packages/job')):
+            separate = 'Image output, native work root and prepared sources must be separate'
+            directories = 'Image output and native work root must be directories'
+            for change, message in (
+                    (dict(output=root / 'native/results'), separate), (dict(work_root=root / 'results/native'), separate),
+                    (dict(workspace=root / 'results/job'), separate), (dict(workspace=root / 'native/job'), separate),
+                    (dict(output=existing), directories), (dict(work_root=existing / 'native'), directories),
+                    (dict(work_root=root / 'native work'), 'Native live-build requires a work root without whitespace'),
+                    (dict(workspace=root / 'job,1'),
+                     'The repository stage cannot bind a build workspace path containing a comma'),
+                    (dict(workspace=root / 'external-keys/job'),
+                     'Signing key storage and the build workspace must remain separate'),
+                    (dict(workspace=root / 'packages/job'),
+                     'Generated distribution inputs must remain outside the local package directory')):
                 with self.subTest(change=change):
                     fetch = mock.Mock()
                     with self.assertRaises(ValueError) as caught:
                         build(fetch, change)
-                    self.assertNotIn(str(root), str(caught.exception))
+                    self.assertEqual(str(caught.exception), message)
                     fetch.assert_not_called()
                     self.assertEqual(set(root.iterdir()), {recipe, existing})
             # Results may still be placed in the workspace, beside the prepared sources.
@@ -120,6 +128,22 @@ class DistributionBuildTest(unittest.TestCase):
                 fetch.assert_not_called()
                 self.assertEqual(set(root.iterdir()), before)
                 self.assertEqual(list(existing.iterdir()), [])
+
+    def test_a_private_workspace_is_created_with_its_parents(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            (root / 'distribution.yaml').write_bytes(encoded(dict(configuration(), output={'signing_key': 'A' * 40})))
+            job = root / 'jobs/first/job'
+            fetch = mock.Mock(side_effect=RuntimeError('capture stage'))
+            with self.assertRaisesRegex(RuntimeError, 'capture stage'):
+                build_distribution(SimpleNamespace(
+                    configuration=root / 'distribution.yaml', workspace=job, cache=None, base_checkout=None, secrets=None,
+                    gnupg_home=root / 'external-keys', work_root=root / 'native', output=root / 'results'),
+                    fetch=fetch, native=lambda: None)
+            self.assertEqual(job.stat().st_mode & 0o7777, 0o700)
+            # The stage itself creates its directory, and the failed build is retained.
+            self.assertEqual(list(job.iterdir()), [])
+            self.assertEqual({path.name for path in root.iterdir()}, {'distribution.yaml', 'jobs'})
 
 
 class PublicOutputTest(unittest.TestCase):
@@ -204,9 +228,10 @@ class StageFailureTest(PublicOutputTest):
         private = str(self.root)
         self.command_error = subprocess.CalledProcessError(2, ['tool', private, 'A' * 40], private, private)
 
-    def build(self, **stages):
+    def build(self, *, prefix='build-', **stages):
         """Run one build with offline doubles; None selects the real stage."""
-        root = Path(tempfile.mkdtemp(dir=self.root))
+        root = Path(tempfile.mkdtemp(prefix=prefix, dir=self.root))
+        self.job = root / 'job'
         raw = encoded({'schema': 1, 'system': {'name': 'Example', 'version': '0.1.0', 'base': {
                 'repository': 'https://code.example.invalid/base.git', 'ref': 'main', 'recipe': 'image.json'}},
             'users': [{'id': 'owner', 'account': {'installer': True}, 'workspaces': [{'id': 'primary', 'title': 'Primary'}]}],
@@ -292,6 +317,147 @@ class StageFailureTest(PublicOutputTest):
     def test_capture_failure_keeps_the_existing_input_message(self):
         self.assert_failure(self.build(fetch=mock.Mock(side_effect=OSError(str(self.root)))),
                             'karyo-builder: distribution input or output is unavailable; check the selected local files')
+
+    def test_each_stage_gets_the_checked_result_of_the_previous_one(self):
+        seen = {}
+
+        def prepare(configuration, inputs, expected, destination, **options):
+            seen.update(inputs=inputs, expected=expected, prepared=destination, options=options)
+            write(destination / 'build.json', encoded({'revision': 'c' * 40}))
+
+        def complete(name):
+            def stage(arguments):
+                seen[name] = arguments
+                # The program has created an empty directory, and ignores hidden names in it.
+                self.assertEqual(list(arguments.output.iterdir()), [])
+                (arguments.output / '.failed-earlier').mkdir()
+                write(arguments.output / f'{name}-1/manifest.json', name.encode())
+            return stage
+
+        image = mock.Mock()
+        self.assertEqual(self.build(prepare=prepare, repository=complete('repository'), sign=complete('sign'),
+                                    image=image), 0)
+        self.assertEqual((seen['inputs'], seen['prepared']), (self.job / 'inputs', self.job / 'prepared'))
+        self.assertEqual((seen['expected'], seen['options']), (sha256_bytes(b'{}'), {'secrets_path': None}))
+        repository, sign, [image] = seen['repository'], seen['sign'], image.call_args.args
+        self.assertEqual((repository.recipe, repository.output, repository.image),
+                         (self.job / 'prepared/repository.json', self.job / 'unsigned', 'sdk'))
+        self.assertEqual((sign.snapshot, sign.output, sign.key),
+                         (self.job / 'unsigned/repository-1', self.job / 'signed', 'A' * 40))
+        self.assertEqual((image.recipe, image.configuration, image.revision),
+                         (self.job / 'prepared/image.json', self.job / 'prepared/source.git', 'c' * 40))
+        self.assertEqual((image.repository, image.repository_manifest_sha256),
+                         (self.job / 'signed/sign-1', sha256_bytes(b'sign')))
+        self.assertEqual({path.name for path in self.job.iterdir()}, {'inputs', 'prepared', 'unsigned', 'signed'})
+        self.assertEqual(self.job.stat().st_mode & 0o7777, 0o700)
+
+    def test_the_workspace_can_have_a_parent_with_any_utf8_name(self):
+        image = mock.Mock()
+        self.assertEqual(self.build(prefix='Сборка-', image=image), 0)
+        self.assertEqual(self.stderr.getvalue(), '')
+        self.assertTrue(self.job.parent.name.startswith('Сборка-'))
+        self.assertEqual(image.call_args.args[0].repository, self.job / 'signed/result')
+
+    def test_the_program_receives_only_paths(self):
+        commands, start = [], subprocess.Popen
+
+        def record(command, **options):
+            commands.append((command, options))
+            return start(command, **options)
+
+        with (mock.patch.object(subprocess, 'Popen', record),
+              mock.patch.object(distribution_build, 'load_distribution',
+                                wraps=distribution_build.load_distribution) as load):
+            self.assertEqual(self.build(), 0)
+        load.assert_called_once()
+        self.assertEqual([command[1] for command, _ in commands], ['capture', 'build-flow'])
+        command, options = commands[1]
+        root = self.job.parent
+        self.assertEqual(command, [native_recipe.PROGRAM, 'build-flow', self.job, root / 'images', root / 'work',
+                                   root / 'keys'])
+        self.assertEqual((options['env'], options['stdin']), ({}, subprocess.DEVNULL))
+
+    def test_an_incomplete_result_stops_the_build(self):
+        def symlink(output):
+            write(output.parent / 'elsewhere/manifest.json', b'{}')
+            (output / 'result').symlink_to(output.parent / 'elsewhere')
+
+        def symlinked_manifest(output):
+            write(output.parent / 'elsewhere.json', b'{}')
+            (output / 'result').mkdir()
+            (output / 'result/manifest.json').symlink_to(output.parent / 'elsewhere.json')
+
+        incomplete = 'karyo-builder: Distribution stage did not produce one complete retained result\n'
+        unavailable = f'karyo-builder: {native_recipe.UNAVAILABLE}\n'
+        results = {
+            'nothing': lambda output: None,
+            'hidden': lambda output: write(output / '.failed-1/manifest.json', b'{}'),
+            'two': lambda output: [write(output / name / 'manifest.json', b'{}') for name in ('first', 'second')],
+            'no manifest': lambda output: (output / 'result').mkdir(),
+            'directory manifest': lambda output: (output / 'result/manifest.json').mkdir(parents=True),
+            'space in name': lambda output: write(output / 'a b/manifest.json', b'{}'),
+            'name beyond ASCII': lambda output: write(output / 'Пример/manifest.json', b'{}'),
+            'link': symlink, 'linked manifest': symlinked_manifest}
+        for name, following in (('repository', ('sign', 'image')), ('sign', ('image',))):
+            for result, create in results.items():
+                with self.subTest(stage=name, result=result):
+                    later = {stage: mock.Mock() for stage in following}
+                    status = self.build(**{name: lambda stage: create(stage.output)}, **later)
+                    self.assertEqual((status, self.stdout.getvalue()), (1, ''))
+                    # The reason for refusing a link or an unusual name may be less exact.
+                    accepted = (incomplete, unavailable) if 'link' in result or 'name' in result else (incomplete,)
+                    self.assertIn(self.stderr.getvalue(), accepted)
+                    for stage in later.values():
+                        stage.assert_not_called()
+                    self.assertTrue((self.job / 'prepared/build.json').is_file())
+
+    def test_a_changed_recipe_or_invalid_plan_stops_the_build(self):
+        def fetch(configuration, destination, **_):
+            write(destination / 'capture.json', b'{}')
+            return {'configuration_sha256': '0' * 64}
+
+        prepare, repository = mock.Mock(), mock.Mock()
+        self.assert_failure(self.build(fetch=fetch, prepare=prepare),
+                            'karyo-builder: Distribution configuration changed after build preflight')
+        prepare.assert_not_called()
+        self.assertEqual([path.name for path in self.job.iterdir()], ['inputs'])
+        for revision in ('B' * 40, 'b' * 39, 'b' * 40 + '\n', '../' + 'b' * 37, 7, None):
+            def plan(configuration, inputs, expected, destination, **_):
+                write(destination / 'build.json', encoded({'revision': revision}))
+
+            with self.subTest(revision=revision):
+                self.assertEqual(self.build(prepare=plan, repository=repository), 1)
+                self.assertEqual(self.stdout.getvalue(), '')
+                self.assertRegex(self.stderr.getvalue(), r'\Akaryo-builder: [^\n]+\n\Z')
+                self.assertNotIn(str(self.root), self.stderr.getvalue())
+        repository.assert_not_called()
+
+    def test_failures_and_interrupts_retain_the_workspace_and_leave_no_process(self):
+        processes, start = [], subprocess.Popen
+
+        def record(*arguments, **options):
+            processes.append(start(*arguments, **options))
+            return processes[-1]
+
+        order = ('fetch', 'prepare', 'repository', 'sign', 'image')
+        retained = ((), ('inputs',), ('inputs', 'prepared', 'unsigned'),
+                    *[('inputs', 'prepared', 'unsigned', 'signed')] * 2)
+        with mock.patch.object(subprocess, 'Popen', record):
+            for position, (name, expected) in enumerate(zip(order, retained)):
+                for error in (RuntimeError('synthetic'), KeyboardInterrupt()):
+                    with self.subTest(stage=name, error=type(error).__name__):
+                        later = {stage: mock.Mock() for stage in order[position + 1:]}
+                        stages = {name: mock.Mock(side_effect=error), **later}
+                        if isinstance(error, KeyboardInterrupt):
+                            with self.assertRaises(KeyboardInterrupt):
+                                self.build(**stages)
+                        else:
+                            self.assertEqual(self.build(**stages), 1)
+                        self.assertEqual({path.name for path in self.job.iterdir()}, set(expected))
+                        for stage in later.values():
+                            stage.assert_not_called()
+                        for process in processes:
+                            self.assertIsNotNone(process.returncode)
 
 
 class PackageSourcesTest(unittest.TestCase):

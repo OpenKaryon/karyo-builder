@@ -180,10 +180,16 @@ def index_record(text):
     return rows[0]
 
 
-def capture(destination, catalog, *, versions=None, cache=None, confidential=False):
-    """Keep private source metadata closed without disabling APT's _apt sandbox."""
+def capture(destination, catalog, *, versions=None, cache=None, confidential=False, staging=None):
+    """Keep private source metadata closed without disabling APT's _apt sandbox.
+
+    The destination must be new. A confidential capture can instead fill the empty
+    directory of a native_temporary.Temporary, which then is never removed and recreated.
+    """
     if type(confidential) is not bool:
         raise ValueError('APT capture classification must be explicit boolean data')
+    if staging is not None and not confidential:
+        raise ValueError('Only a confidential APT capture can use a staging directory')
     if not confidential:
         return _capture(destination, catalog, versions=versions, cache=cache)
     if os.name != 'posix' or os.geteuid() != 0 or shutil.which('setfacl') is None:
@@ -192,7 +198,10 @@ def capture(destination, catalog, *, versions=None, cache=None, confidential=Fal
     root = Path(destination).resolve()
     if any((parent / '.git').exists() for parent in (root, *root.parents)):
         raise ValueError('APT captures must remain outside Git')
-    root.mkdir(mode=0o700)
+    if staging is None:
+        root.mkdir(mode=0o700)
+    elif not staging.at(root) or os.listdir(staging.descriptor):
+        raise ValueError('Confidential APT capture requires its original empty staging directory')
     apt_uid = pwd.getpwnam('_apt').pw_uid
     granted = False
     try:

@@ -17,16 +17,15 @@ import os
 from pathlib import Path
 import re
 import selectors
-import shutil
 import socket
 import subprocess
-import tempfile
 import time
 
 from . import native_recipe
 from .native_inputs import MAX_MESSAGE
 from .native_recipe import BROKEN
 from .native_secrets import REFUSALS as SECRETS
+from .native_temporary import Temporary
 
 ACCEPTED = b'OK\n'
 MAX_ANSWER = 16
@@ -165,36 +164,21 @@ def published(destination, prefix):
     # This only avoids useless work. The program decides about the name in the end.
     if os.path.lexists(destination):
         raise FileExistsError(errno.EEXIST, EXISTS)
-    stage = Path(tempfile.mkdtemp(prefix=prefix, dir=destination.parent))
+    stage = Temporary(destination.parent, prefix)
     try:
-        # While this is open, no other directory can get the same inode number.
-        descriptor = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
-    except BaseException:
-        stage.rmdir()
-        raise
-    try:
-        yield stage
-        if not _names(stage, descriptor):
+        yield stage.create()
+        if not stage.intact():
             raise RuntimeError(BROKEN)
-        publish_tree(stage, destination)
-        if not _names(destination, descriptor):
+        publish_tree(stage.path, destination)
+        if not stage.at(destination):
             raise RuntimeError(BROKEN)
     except BaseException:
-        # An interrupt can follow the publication, and then the stage has its final name.
-        # Surface cleanup failures because the files can contain secrets.
-        if _names(stage, descriptor):
-            shutil.rmtree(stage)
+        # An interrupt can follow the publication. Then the stage has its final name and
+        # is not removed.
+        stage.remove()
         raise
     finally:
-        os.close(descriptor)
-
-
-def _names(path, descriptor):
-    """Whether the path itself, not the target of a link, is the open directory."""
-    try:
-        return os.path.samestat(os.lstat(path), os.fstat(descriptor))
-    except FileNotFoundError:
-        return False
+        stage.close()
 
 
 def _run(operation, *paths, frame=b''):

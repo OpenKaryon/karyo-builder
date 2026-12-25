@@ -9,7 +9,6 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-import tempfile
 from urllib.request import urlopen
 
 from . import __version__
@@ -17,6 +16,11 @@ from .apt_sources import Catalog, capture, sha256
 from .distribution_recipe import load_distribution, package
 from .image_recipe import parse_image_recipe
 from .native_inputs import capture_files, inventory, read_manifest
+from .native_recipe import BROKEN
+from .native_temporary import Temporary
+
+# All parents of an APT capture must be accessible to the _apt account.
+DETACHED = '/var/tmp'
 
 
 def encoded(value):
@@ -273,6 +277,16 @@ def freeze_packages(root, value, selected):
     return result
 
 
+def retain(staging, target):
+    """Keep all results of an APT capture, also of a failed one, but no unused directory."""
+    if not staging.intact():
+        return
+    if os.listdir(staging.descriptor):
+        shutil.move(str(staging.path), target)
+    else:
+        staging.remove()
+
+
 def fetch_distribution(configuration, destination, *, cache=None, checkout=None):
     """Network/package capture only: no installation, signing or image build."""
     if os.name != 'posix' or os.geteuid() != 0:
@@ -310,13 +324,17 @@ def fetch_distribution(configuration, destination, *, cache=None, checkout=None)
         versions = {name: version for name, version in selected.items() if name in managed and version}
         # A detached root allows only _apt to traverse it, without exposing the
         # configuration directory or selected secret inputs to that account.
-        temporary = Path(tempfile.mkdtemp(prefix='karyo-apt-', dir='/var/tmp'))
-        temporary.rmdir()
+        staging = Temporary(DETACHED, 'karyo-apt-')
         try:
-            capture(temporary, catalog, versions=versions, cache=cache, confidential=True)
+            staging.create()
+            capture(staging.path, catalog, versions=versions, cache=cache, confidential=True, staging=staging)
+            if not staging.intact():
+                raise RuntimeError(BROKEN)
         finally:
-            if temporary.exists():
-                shutil.move(str(temporary), root / 'apt')
+            try:
+                retain(staging, root / 'apt')
+            finally:
+                staging.close()
     packages = freeze_packages(root, value, selected)
     archive_inputs = [{field:item[field] for field in ('file','sha256','bytes')} for item in local]
     archive_inputs.extend({field:item[field] for field in ('file','sha256','bytes')}

@@ -20,7 +20,8 @@ See [the package-stage contract](docs/PACKAGE_STAGE.md) and
 [reviewed migration inventory](docs/MIGRATION.md).
 A native [recipe program](docs/RECIPE_MODEL.md) checks the
 [distribution YAML](docs/DISTRIBUTION_YAML.md) for every command that reads one, and
-resolves its references to a separate secrets file.
+resolves its references to a separate secrets file. It also controls `build`: it creates
+the workspace, asks for one stage at a time and checks the result before the next one.
 
 A separate [repository stage](docs/REPOSITORY_STAGE.md) prepares exact local
 binary/source inputs with native reprepro and signs snapshots through an

@@ -5,12 +5,14 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
 from karyo_builder.apt_sources import Catalog, capture, captured_packages, install, sha256
+from karyo_builder.native_temporary import Temporary
 
 
 class AptSourcesTest(unittest.TestCase):
@@ -190,11 +192,11 @@ class AptCaptureTest(unittest.TestCase):
             (Path(options['cwd']) / 'example-tool_1%3a2.0_amd64.deb').write_bytes(self.served)
         return subprocess.CompletedProcess(args, status, output)
 
-    def capture(self, name):
+    def capture(self, name, **options):
         account = SimpleNamespace(pw_uid=os.getuid(), pw_gid=os.getgid())
         with (patch('subprocess.run', side_effect=self.native), patch('shutil.which', return_value='tool'),
               patch('os.geteuid', return_value=0), patch('os.chown'), patch('pwd.getpwnam', return_value=account)):
-            return capture(self.root / name, self.catalog, cache=self.cache)
+            return capture(self.root / name, self.catalog, cache=self.cache, **options)
 
     def reject(self, name, message):
         with self.assertRaisesRegex(ValueError, message):
@@ -207,6 +209,42 @@ class AptCaptureTest(unittest.TestCase):
         self.assertEqual(first['packages'], second['packages'])
         self.assertEqual((self.root / 'second' / second['packages'][0]['file']).read_bytes(), self.data)
         self.assertEqual(list(self.cache.iterdir()), [self.entry])
+
+    @unittest.skipUnless(sys.platform == 'linux', 'native recipe program')
+    def test_confidential_capture_fills_only_its_original_empty_staging_directory(self):
+        def staged():
+            staging = Temporary(self.root, 'karyo-apt-')
+            self.addCleanup(staging.close)
+            staging.create()
+            return staging
+
+        staging = staged()
+        before = staging.path.lstat()
+        report = self.capture(staging.path.name, confidential=True, staging=staging)
+        self.assertEqual(report['packages'][0]['sha256'], self.digest)
+        self.assertTrue(os.path.samestat(staging.path.lstat(), before))
+        self.assertEqual(staging.path.stat().st_mode & 0o777, 0o700)
+        self.assertTrue((staging.path / 'capture.json').is_file())
+        # A second capture would mix its results with the first one.
+        with self.assertRaisesRegex(ValueError, 'original empty staging'):
+            self.capture(staging.path.name, confidential=True, staging=staging)
+        replaced = staged()
+        replaced.path.rename(self.root / 'moved')
+        for create in (Path.mkdir, lambda path: path.symlink_to(self.root / 'other')):
+            create(replaced.path)
+            with self.assertRaisesRegex(ValueError, 'original empty staging'):
+                self.capture(replaced.path.name, confidential=True, staging=replaced)
+            self.assertFalse((self.root / 'other').exists())
+            if not replaced.path.is_symlink():
+                self.assertEqual(list(replaced.path.iterdir()), [])
+                replaced.path.rmdir()
+        with self.assertRaisesRegex(ValueError, 'Only a confidential'):
+            self.capture('public', staging=staged())
+        self.assertFalse((self.root / 'public').exists())
+        # Without a staging directory, the destination must still be new.
+        self.capture('confidential', confidential=True)
+        with self.assertRaises(FileExistsError):
+            self.capture('confidential', confidential=True)
 
     def test_interrupted_cache_publication_can_be_retried(self):
         def interrupted(reader, writer):
