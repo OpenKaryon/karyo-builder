@@ -1,14 +1,17 @@
 # Distribution recipe YAML
 
-This crate reads bounded, data-only YAML in Rust. It is meant to replace
-`load_yaml` in `src/karyo_builder/configuration_yaml.py`, but nothing uses it yet:
-Builder still reads all configuration with Python, and no package contains this
-crate. The section "Before a switch" lists what is still needed.
+This crate reads bounded, data-only YAML in Rust. The sibling crate
+[`recipe-model`](../recipe-model) depends on it to validate raw recipe documents. It is
+meant to replace `load_yaml` and `read_yaml` in `src/karyo_builder/configuration_yaml.py`,
+but the production CLI still reads all configuration with Python, and no package contains
+this crate. The section "Before a switch" lists what is still needed.
 
 ## API
 
 ```rust
 pub fn load_yaml(raw: &[u8]) -> Result<Value, Error>;
+#[cfg(unix)]
+pub fn read_yaml(path: &Path, private: bool) -> Result<(Value, Vec<u8>), Error>;
 ```
 
 `Value` is null, a boolean, an integer of any size, a finite float, a string, a
@@ -17,8 +20,29 @@ Empty input is null. The limits are public constants: 1 MiB, 50,000 tokens, 48 n
 collections, 262,144 characters per scalar and 4,300 digits per integer. The last one
 is Python's default limit.
 
-`Error` is a plain reason without any input. The `Debug` form of a `Value` names only
-its type. The crate opens no files, so the file checks of `read_yaml` remain in Python.
+`Error` is a plain reason without any input or path. The `Debug` form of a `Value` names
+only its type. `load_yaml` opens no files and works on every platform.
+
+## Files
+
+`read_yaml` returns the value and the exact bytes that it comes from. The bytes can be
+private, and unlike a `Value` they have an ordinary `Debug` form, so keep them out of
+diagnostics. `file.rs` follows the Python function:
+
+1. `lstat` must show a regular file with one link and at most 1 MiB. If `private` is set,
+   its group and other users must have no permissions.
+2. The file is opened with `O_NOFOLLOW` and `O_NONBLOCK`, so a link or a FIFO that has
+   replaced it is neither followed nor waited for.
+3. The device, inode, size, modification time, mode and link count of the open file must
+   equal those from step 1, both before and after reading. At most one byte more than the
+   limit is read.
+
+Only the last component of the path must not be a symbolic link. As in Python, a trailing
+slash is ignored, and the owner of the file is not checked. A change that keeps the size
+and happens within the resolution of the file system's timestamps remains invisible.
+
+If the system refuses access, `Error::Read` contains only the kind of the error. Python
+raises an `OSError` there, whose message includes the path.
 
 ## How it works
 
@@ -75,8 +99,8 @@ its test, and do not fall back to another parser at run time.
 
 ## Tests
 
-Install `cargo`, `librust-yaml-rust2-dev` and `librust-serde-json-dev`. Point `CARGO_HOME`
-to a configuration for the packaged crates, as in
+Install `cargo`, `librust-libc-dev`, `librust-yaml-rust2-dev` and
+`librust-serde-json-dev`. Point `CARGO_HOME` to a configuration for the packaged crates, as in
 [`docs/SOURCE_VIEW_STAGE.md`](../../docs/SOURCE_VIEW_STAGE.md). Then run from the root of
 the checkout:
 
@@ -84,12 +108,17 @@ the checkout:
 export CARGO_TARGET_DIR=/var/tmp/karyo-target
 cargo test --offline --manifest-path rust/distribution-recipe/Cargo.toml
 PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_*yaml.py' -v
+PYTHONPATH=src python3 -m unittest discover -s tests -p 'test_rust_config_read.py' -v
 ```
 
-`cargo test` creates `rust/distribution-recipe/Cargo.lock`. The Python test compiles a copy
-of the crate and leaves no such file. It is skipped if Cargo or yaml-rust2 is absent, and
+`cargo test` creates `rust/distribution-recipe/Cargo.lock`. The Python tests compile a copy
+of the crate and leave no such file. They are skipped if Cargo or yaml-rust2 is absent, and
 a skipped comparison is no evidence of parity.
 
-The comparison covers the shared corpus with every kind of line break, JSON from
+`src/file/tests.rs` changes files between the steps of `read_yaml`, so its races do not
+depend on timing. `test_rust_config_read.py` compares the bytes and reasons of both
+functions for the same files.
+
+The comparison of documents covers the shared corpus with every kind of line break, JSON from
 `json.dumps`, all limits and two sets of 6,000 reproducible variants. All comparisons work
 in both directions: Rust must accept the same documents as Python and return equal values.
