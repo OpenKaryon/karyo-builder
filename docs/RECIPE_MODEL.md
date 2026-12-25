@@ -1,15 +1,17 @@
-# Rust recipe model, fifth stage
+# Rust recipe model, sixth stage
 
 `rust/recipe-model` is the native validation of the
 [distribution recipe](DISTRIBUTION_YAML.md), schema 1. It checks every section of a
 recipe and turns it into typed values. Its program `karyo-recipe` reads the recipe for
 `validate`, `plan`, `fetch`, `prepare`, `build` and `export-seeds`. It also resolves the
-secret fields that a recipe selects and handles files among the captured build inputs.
+secret fields that a recipe selects, handles files among the captured build inputs, forms
+the plans of a prepared build, exports seeds and publishes both kinds of directories.
 
-Python still parses the command line, writes plans and private seed directories, and runs
-Git, APT and the build stages. Its own validation in `karyo_builder/distribution_recipe.py`,
-the secret lookup in `distribution_prepare.py` and `configuration_yaml.py` remain only for
-the comparisons below and never replace the program. No command imports PyYAML.
+Python still parses the command line, creates and removes the private staging directories,
+adds the APT sources and the source repository to a prepared build, and runs Git, APT and
+the build stages. Its own validation in `karyo_builder/distribution_recipe.py`, the runtime
+plan and secret lookup in `distribution_prepare.py` and `configuration_yaml.py` remain only
+for the comparisons below and never replace the program. No command imports PyYAML.
 
 ## The installed program
 
@@ -27,8 +29,11 @@ The program is an internal helper, and its arguments can change with any version
 | `plan PATH [OUTPUT_PATH]` | the same summary, and optionally a new redacted plan file with mode 0600 |
 | `capture PATH` | the recipe itself, for Builder only |
 | `check-secrets PATH` | whether the selected fields of a secrets file are valid, for Builder only |
-| `export-secrets PATH` | the payloads of these fields, for Builder only |
+| `export-secrets PATH` | the payloads of these fields; only the tests use it |
 | `inputs OPERATION ...` | [operations on build input files](#build-inputs), for Builder only |
+| `compile-tree STAGE` | the [plans of a prepared build](#prepared-builds-and-seeds), for Builder only |
+| `export-tree PATH SECRETS_PATH STAGE` | the seeds of a recipe and their binding, for Builder only |
+| `publish-tree STAGE DESTINATION` | the stage under its final, vacant name, for Builder only |
 
 Every failure has exit status 1 and one line on standard error. The line contains fixed
 text and list positions, never a path or a value from the recipe or the secrets file.
@@ -55,12 +60,12 @@ open the file. All lengths are four bytes in big-endian order:
 3. `export-secrets` then sends the length and the bytes of each payload, without names.
 4. The stream ends, and the exit status is 0.
 
-`karyo_builder/native_secrets.py` is the other side. It creates nothing before the `OK`
-and holds one payload at a time. It accepts the result only with exactly the expected
-payloads, the end of the stream, an empty standard error and the status 0. Otherwise, or
-after an interrupt, it stops the program, and the caller removes its private staging
-directory. Diagnostics are compared with a fixed list, so a new message of the program must
-be added to `REFUSALS` there; until then, Builder reports only a general failure.
+`karyo_builder/native_secrets.py` is the other side of `check-secrets`, which
+`prepare --secrets` uses. It accepts the result only with exactly the `OK`, the end of the
+stream, an empty standard error and the status 0. Otherwise, or after an interrupt, it stops
+the program. Diagnostics are compared with a fixed list, so a new message of the program must
+be added to `REFUSALS` there; until then, Builder reports only a general failure. Builder has
+no counterpart of `export-secrets` and never receives a secret value.
 
 ### Build inputs
 
@@ -78,6 +83,50 @@ Requests and answers are JSON after their length, four bytes in big-endian order
 answer of `manifest` contains the raw bytes of the file instead of JSON. The limits are
 64 MiB for a message, 262,144 files, a directory depth of 128, and 8 GiB for each loose
 input file. `karyo_builder/native_inputs.py` is the other side.
+
+### Prepared builds and seeds
+
+`compile-tree`, `export-tree` and `publish-tree` need the same kind of socket. `STAGE` is a
+directory with mode 0700 that Builder has just created beside the destination.
+
+`compile-tree` receives a request of at most 64 MiB: its length, four bytes in big-endian
+order, and a compact JSON object with exactly these fields:
+
+| Field | Contents |
+| --- | --- |
+| `recipe` | the normalized recipe |
+| `base` | the captured image recipe, unchanged |
+| `selected` | the selected packages of the capture |
+| `foreign` | the foreign architectures of the captured configuration |
+| `inputs` | the repository inputs, as returned after copying the packages |
+| `revision` | the captured commit |
+| `digest` | the SHA256 digest of the capture manifest |
+
+It writes `image.json`, `repository.json`, `build.json` and the overlay with the runtime
+plan, the inline files, the module list and the hook. The request contains the names of
+secret fields, but no values, and neither reaches the files.
+
+`export-tree` has no request. It reads the recipe once, and refuses a public recipe or one
+without external files before it opens the secrets file. It checks all selected fields, then
+writes one file at a time with mode 0600, and finally `binding.json`.
+
+`publish-tree` has no request either. It renames the stage in one step with `renameat2` and
+`RENAME_NOREPLACE`. Any existing name, even a dangling link or an empty directory, is kept
+and reported as `Publication destination already exists`.
+
+The answer is `OK` with a line feed, or for `export-tree` `OK`, a space, the number of
+exported files without the binding, and a line feed. `karyo_builder/native_publication.py`
+is the other side. It accepts only this exact answer, the end of the stream, an empty
+standard error and the status 0, and waits at most two minutes for each operation. After a
+failure or an interrupt, it first stops the program and then removes the stage, never the
+destination. It keeps the stage open and compares device and inode numbers without following
+links before and after the publication and before the removal. It therefore leaves a directory
+that has taken the name of the stage alone, and reports a failure if the destination is not
+the original stage. This detects a mistake, but is no protection from an attacker who can
+change names between two steps: the parent directory must be trusted.
+
+`REFUSALS` in the same module lists the diagnostics that may be shown for each operation,
+including every rule of the recipe model. A test compares the rules with the Rust sources.
 
 ## Scope
 
@@ -129,8 +178,8 @@ not install files from this result if the data came from the text of a recipe. T
 mappings with a special key, which input could contain as well.
 
 Neither function opens a file, resolves a secret, runs a command or uses a network. Only
-the program opens files: the recipe, the secrets file, captured build inputs and, for
-`plan`, the new output.
+the program opens files: the recipe, the secrets file, captured build inputs, the new
+output of `plan` and the files of a private staging directory.
 
 ## Repository URLs and keys
 
@@ -207,13 +256,18 @@ its source with the rest of both crates, but no installation contains the driver
 `test_packaging.py` runs `validate`, `plan` and the internal loading of a recipe from an
 installed wheel and an editable install, and compares the results with Python. It also
 removes the program and replaces it with a failing one. A working copy on `PATH` must not
-help in either case. With PyYAML blocked, it exports synthetic seeds and copies a package
-input.
+help in either case. With PyYAML blocked, it exports synthetic seeds, copies a package
+input and publishes compiled plans.
 
 `test_native_secrets.py` compares the payloads and messages for synthetic secrets with the
 Python reference, speaks to the program directly, and replaces it with scripts that stop,
-stall, send too much or print a marked value. None of them may publish a directory, leave a
-staged file or process behind, or reveal the value.
+stall, send too much or print a marked value. None of them may count as a successful check,
+leave a process behind, or reveal the value.
+
+`test_native_publication.py` contains the earlier Python code for prepared builds and seed
+bindings. It compares complete directories, including modes, with those of the program, and
+publishes beside competing files, directories and links. Failing scripts, interrupts and
+late errors must not leave a stage behind or remove anything that was already published.
 
 `test_recipe.py` and the `test_distribution_*.py` files also run commands that read a
 recipe. In a checkout, put the program beside the modules first, with

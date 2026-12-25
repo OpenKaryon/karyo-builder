@@ -1,24 +1,23 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Compile frozen YAML inputs into internal image, archive and runtime plans.
 
-Commands resolve secret references only with native_secrets. The code for them in
-file_data and _chain_seeds is the reference that tests compare the program with.
+The packaged recipe program forms all plans and exports all seeds. runtime_plan,
+file_data and checked_data are the reference that tests compare it with. No command
+may use them, not even if the program fails.
 """
 import copy
-import ctypes
-import hashlib
 import json
 import os
 from pathlib import Path
 import shutil
-import tempfile
 
 from .apt_sources import Catalog, install
-from .distribution_inputs import encoded, outside_git, protected_plan, verify_inputs, write
-from .distribution_recipe import application_role, load_distribution
+from .distribution_inputs import encoded, new_directory, protected_plan, verify_inputs, write
+from .distribution_recipe import application_role
 from .image_recipe import parse_image_recipe
 from .native_inputs import copy_inputs
-from .native_secrets import check, export, request
+from .native_publication import compile_tree, export_tree, published
+from .native_secrets import check, request
 
 
 def file_data(entry, secrets):
@@ -79,85 +78,14 @@ def checked_data(entry, secrets):
     return data
 
 
-def _external_files(plan, value):
-    """Pair the name of each external file with the request for its payload."""
-    return [(binding['payload'], request(entry['value']['secret'], entry['value'].get('encoding', 'text')))
-            for binding, entry in zip(plan['files'], value['files']) if binding.get('external')]
-
-
-def _chains(plan):
-    """Pair names and requests of the host inputs, which are never file targets in a workspace home."""
-    for user in plan['users']:
-        for workspace in user['workspaces']:
-            if 'vpn_chain' in workspace:
-                key = user['id'] + '.' + workspace['id']
-                yield 'chain-' + key + '.json', request('vpn_chains.' + key, 'json', chain=True)
-
-
-def _chain_seeds(plan, secrets):
-    """The reference for tests, see above."""
-    for name, item in _chains(plan):
-        data = checked_data({'value': {'secret': item['field'], 'encoding': item['encoding']}}, secrets)
-        row = json.loads(data)
-        if (len(data) > 65536 or type(row) is not dict
-                or set(row) != {'schema', 'links', 'dns', 'inner_sha256', 'outer_sha256', 'recovery'}
-                or type(row['schema']) is not int or row['schema'] != 1
-                or type(row['links']) is not dict or set(row['links']) != {'physical', 'carrier', 'applications', 'direct'}
-                or type(row['dns']) is not dict or set(row['dns']) != {'zone', 'upstream', 'records'}):
-            raise ValueError('Expected a bounded external launch inventory')
-        yield name, data
-
-
 def export_seeds(configuration, secrets_path, destination):
     """Separate operator action. No image, capture or archive path is used."""
     if os.name != 'posix' or os.geteuid() != 0:
         raise ValueError('Export requires a private root filesystem')
-    value, _ = load_distribution(configuration)
-    if not value['confidential']:
-        raise ValueError('Public installations cannot export seeds')
-    plan = runtime_plan(value)
-    files = [*_external_files(plan, value), *_chains(plan)]
-    if not files:
-        raise ValueError('No external files are declared')
-    canonical = (json.dumps(plan, sort_keys=True, ensure_ascii=False) + '\n').encode()
-    binding = encoded({'schema': 1, 'plan': hashlib.sha256(canonical).hexdigest(), 'files': [name for name, _ in files]})
-    # The program validates every field first, then sends one payload at a time.
-    with export(secrets_path, files) as payloads:
-        target = Path(destination)
-        if not target.name or target.name == '..':
-            raise ValueError('Select a new seed directory')
-        # Resolve only the parent. Even a dangling link occupies the final name.
-        _publish_private(outside_git(target.parent) / target.name, payloads, binding)
-    return {'status': 'exported', 'files': len(files)}
-
-
-def _rename_new(staged, destination):
-    """Linux renameat2 publishes a complete directory only at a vacant name."""
-    at_fdcwd, noreplace = -100, 1
-    try:
-        rename = ctypes.CDLL(None, use_errno=True).renameat2
-    except AttributeError:
-        raise ValueError('Seed publication requires Linux renameat2') from None
-    rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-    rename.restype = ctypes.c_int
-    if rename(at_fdcwd, os.fsencode(staged), at_fdcwd, os.fsencode(destination), noreplace):
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error))
-
-
-def _publish_private(directory, payloads, binding):
-    # A private sibling keeps publication on the same filesystem.
-    staged = Path(tempfile.mkdtemp(prefix='.karyo-seeds-', dir=directory.parent))
-    try:
-        for name, data in payloads:
-            write(staged / name, data)
-        # The payloads have ended without an error, so the program has succeeded.
-        write(staged / 'binding.json', binding)
-        _rename_new(staged, directory)
-    except BaseException:
-        # Surface cleanup failures because the temporary files contain secrets.
-        shutil.rmtree(staged)
-        raise
+    directory = new_directory(destination, 'Select a new seed directory')
+    with published(directory, '.karyo-seeds-') as stage:
+        files = export_tree(configuration, secrets_path, stage)
+    return {'status': 'exported', 'files': files}
 
 
 def prepare_distribution(configuration, inputs, expected, destination, *, secrets_path=None):
@@ -176,61 +104,39 @@ def prepare_distribution(configuration, inputs, expected, destination, *, secret
         raise ValueError('Public installations cannot use a secrets file')
     if secrets_path:
         # The compatibility option verifies availability only, and only of files.
-        check(secrets_path, [item for _, item in _external_files(runtime_plan(value), value)])
-    root = outside_git(destination)
+        references = [entry['value'] for entry in value['files'] if 'secret' in entry['value']]
+        check(secrets_path, [request(item['secret'], item.get('encoding', 'text')) for item in references])
+    root = new_directory(destination, 'Select a new directory for the prepared build')
     if root.is_relative_to(source) or source.is_relative_to(root):
         raise ValueError('Prepared and fetched inputs need separate directories')
     base = parse_image_recipe((source / 'base-image.json').read_bytes())
-    base['packages'] = record['selected_packages']
-    base['version'] = value['system']['version']
-    base['archive_areas'] = list(dict.fromkeys([*base['archive_areas'],*value['system']['archive_areas']]))
     normalized = json.loads((source / 'configuration.json').read_bytes())
-    base['foreign_architectures'] = normalized['system']['foreign_architectures']
-    # An invalid image plan, such as a disabled architecture, creates no destination.
-    parse_image_recipe(encoded(base))
-    root.mkdir(mode=0o700, parents=True)
-    write(root / 'image.json', encoded(base))
-    # Keep DSC closures explicitly supplied beside local binaries. Validation by
-    # the repository stage rejects missing or unrelated source archive members.
-    selected_files = record['archive_inputs']
-    repository_inputs = copy_inputs(source, root / 'packages', selected_files)
-    if not repository_inputs:
-        raise ValueError('Installation media requires at least one captured archive package')
-    repository = {'schema': 1, 'codename': base['distribution'], 'architecture': base['architecture'],
-                  'foreign_architectures': base['foreign_architectures'], 'component': 'main',
-                  'origin': value['system']['name'], 'label': value['system']['name'],
-                  'validity': {'kind': 'installation-media'}, 'inputs': repository_inputs}
-    write(root / 'repository.json', encoded(repository))
-    overlay = root / 'overlay'
-    overlay.mkdir(mode=0o700)
-    chroot = overlay / 'includes.chroot'
-    plan = runtime_plan(value, chroot / 'etc/karyo-linux/composition')
-    if value['repositories']:
-        managed = [row['id'] for row in value['repositories'] if row['runtime_source'] == 'managed']
-        install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition', source_ids=managed)
-    modules = value['system']['modules']
-    if modules:
-        write(chroot / 'etc/modules-load.d/karyo-composition.conf', ('\n'.join(modules) + '\n').encode(), 0o644)
-    # Typed unit names are data passed to the generic runtime. No shell is
-    # generated from configuration or secret values.
-    write(chroot / 'etc/karyo-linux/composition/system.json', encoded({
-        'schema': 1, 'masked_services': value['system']['masked_services']}))
-    # A closed build workspace must not make ordinary image directories private.
-    # live-build preserves directory modes when merging includes.chroot.
-    private = chroot / 'etc/karyo-linux/composition'
-    chroot.chmod(0o755)
-    for path in chroot.rglob('*'):
-        if path.is_dir():
-            path.chmod(0o700 if path == private or path.is_relative_to(private) else 0o755)
-    write(overlay / 'hooks/live/0930-karyo-composition.hook.chroot',
-          b'#!/bin/sh\nset -eu\n/usr/sbin/karyo-linux-composition apply-system\n', 0o755)
-    # Source refs must remain usable by the existing image exporter even after
-    # the authoring checkout advances or disappears.
-    shutil.copytree(source / 'source.git', root / 'source.git')
-    write(root / 'build.json', encoded({'schema': 1, 'kind': 'prepared-distribution',
-        'confidential': value['confidential'], 'configuration': 'source.git',
-        'revision': record['source']['revision'], 'input_manifest_sha256': expected,
-        'signing_key': value['output'].get('signing_key'),
-        'runtime': {'package': 'karyo-linux-composition', 'schema': plan['schema']}}))
+    root.parent.mkdir(parents=True, exist_ok=True)
+    with published(root, '.karyo-prepare-') as stage:
+        # Keep DSC closures explicitly supplied beside local binaries. Validation by
+        # the repository stage rejects missing or unrelated source archive members.
+        repository_inputs = copy_inputs(source, stage / 'packages', record['archive_inputs'])
+        if not repository_inputs:
+            raise ValueError('Installation media requires at least one captured archive package')
+        compile_tree(stage, {
+            'recipe': value, 'base': base, 'selected': record['selected_packages'],
+            'foreign': normalized['system']['foreign_architectures'], 'inputs': repository_inputs,
+            'revision': record['source']['revision'], 'digest': expected})
+        # An invalid image plan, such as a disabled architecture, creates no destination.
+        parse_image_recipe((stage / 'image.json').read_bytes())
+        chroot = stage / 'overlay/includes.chroot'
+        if value['repositories']:
+            managed = [row['id'] for row in value['repositories'] if row['runtime_source'] == 'managed']
+            install(chroot, Catalog.load(source / 'catalog.json'), prefix='karyo-composition', source_ids=managed)
+        # A closed build workspace must not make ordinary image directories private.
+        # live-build preserves directory modes when merging includes.chroot.
+        private = chroot / 'etc/karyo-linux/composition'
+        chroot.chmod(0o755)
+        for path in chroot.rglob('*'):
+            if path.is_dir():
+                path.chmod(0o700 if path == private or path.is_relative_to(private) else 0o755)
+        # Source refs must remain usable by the existing image exporter even after
+        # the authoring checkout advances or disappears.
+        shutil.copytree(source / 'source.git', stage / 'source.git')
     return {'status': 'prepared', 'packages': len(record['packages']), 'files': len(value['files']),
             'confidential': value['confidential'], 'image_build': 'not-run', 'signing': 'not-run'}

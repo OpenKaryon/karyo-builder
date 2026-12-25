@@ -165,7 +165,7 @@ class EarlyCaptureTest(unittest.TestCase):
                                 return_value=({'packages': [], **dict(base)}, {})) as source,
               mock.patch.object(distribution_inputs, 'capture_local', return_value=list(local)) as copies,
               mock.patch.object(distribution_inputs, 'catalog_for', side_effect=VendorStage) as vendor,
-              self.assertRaises((ValueError, VendorStage)) as caught):
+              self.assertRaises((ValueError, FileExistsError, VendorStage)) as caught):
             fetch_distribution(self.configuration, output)
         self.assertNotIn(str(self.root), str(caught.exception))
         return caught.exception, [stage.called for stage in (source, copies, vendor)]
@@ -226,6 +226,47 @@ class EarlyCaptureTest(unittest.TestCase):
                     self.assertEqual(reached, [False] * 3)
                     self.assertEqual(self.packages.exists(), existing)
                     self.assertFalse((self.packages / 'inputs').exists())
+
+    def test_an_occupied_output_is_neither_followed_nor_replaced(self):
+        existing, absent = self.root / 'existing', self.root / 'absent'
+        for name, create in (('existing', Path.mkdir), ('file', Path.touch),
+                             ('link', lambda path: path.symlink_to(existing)),
+                             ('dangling', lambda path: path.symlink_to(absent))):
+            output = self.root / name
+            create(output)
+            before = output.lstat()
+            with self.subTest(name=name):
+                error, reached = self.attempt(configuration(), output)
+                self.assertIsInstance(error, FileExistsError)
+                self.assertEqual(reached, [False] * 3)
+                self.assertEqual((output.lstat().st_ino, output.lstat().st_mode), (before.st_ino, before.st_mode))
+                self.assertFalse(absent.exists())
+                self.assertEqual(list(existing.iterdir()), [])
+
+    def test_restrictions_apply_to_the_resolved_parent_and_to_aliases(self):
+        self.packages.mkdir()
+        (self.root / 'project/.git').mkdir(parents=True)
+        (self.root / 'real').mkdir()
+        for name, target in (('packages-alias', 'packages'), ('packages-dangling', 'packages/inputs'),
+                             ('git-alias', 'project'), ('alias', 'real')):
+            (self.root / name).symlink_to(self.root / target)
+        (self.packages / 'outward').symlink_to(self.root / 'real')
+        packages, git = 'outside the local package directory', 'outside Git'
+        for output, message in ((self.root / 'packages-alias', packages), (self.root / 'packages-alias/inputs', packages),
+                                (self.root / 'packages-dangling', packages), (self.packages / 'outward', packages),
+                                (self.root / 'git-alias', git), (self.root / 'git-alias/inputs', git),
+                                (self.root / '..', 'Select a new'), ('/', 'Select a new'), ('', 'Select a new')):
+            with self.subTest(output=str(output)):
+                error, reached = self.attempt(configuration(), output)
+                self.assertIsInstance(error, ValueError)
+                self.assertRegex(str(error), message)
+                self.assertEqual(reached, [False] * 3)
+                self.assertEqual([path.name for path in self.packages.iterdir()], ['outward'])
+        self.assertEqual(list((self.root / 'real').iterdir()), [])
+        # A link is still allowed as the parent of a new directory.
+        error, _ = self.attempt(configuration(), self.root / 'alias/inputs')
+        self.assertIsInstance(error, VendorStage)
+        self.assertTrue((self.root / 'real/inputs').is_dir())
 
     def test_unavailable_local_inputs_are_reported_before_the_base_is_captured(self):
         value, output = configuration(), self.root / 'inputs'

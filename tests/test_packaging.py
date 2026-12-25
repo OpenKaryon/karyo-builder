@@ -63,7 +63,7 @@ files:
 '''.encode()
 SUMMARY = ('{"status": "valid", "schema": 1, "confidential": true, "users": 1, "workspaces": 1, "desktops": 2, '
            '"repositories": 0, "files": 2, "extensions": 0}\n')
-# How fetch, prepare, build and export-seeds read a recipe.
+# How fetch, prepare and build read a recipe.
 LOAD = '''
 import json, sys
 from karyo_builder.distribution_recipe import load_distribution
@@ -86,6 +86,24 @@ from karyo_builder.distribution_prepare import copy_inputs
 root = Path(sys.argv[1])
 print(json.dumps(copy_inputs(root / 'inputs', root / 'packages', json.loads(sys.argv[2]))))
 '''
+# How prepare forms and publishes the plans.
+COMPILE = '''
+import json, sys
+from pathlib import Path
+from karyo_builder.distribution_recipe import load_distribution
+from karyo_builder.native_publication import compile_tree, published
+value, _ = load_distribution(sys.argv[1])
+with published(Path(sys.argv[2]), '.karyo-prepare-') as stage:
+    compile_tree(stage, dict(json.loads(sys.argv[3]), recipe=value))
+'''
+REQUEST = {
+    'base': {'schema': 1, 'distribution': 'trixie', 'architecture': 'amd64', 'edition': 'standard', 'version': '0.1.0',
+             'configuration_directory': 'live', 'archive_areas': ['main'], 'packages': ['linux-image-amd64'],
+             'boot_arguments': 'boot=live', 'mirror': 'https://deb.example.invalid/debian/',
+             'security_mirror': 'https://deb.example.invalid/security/'},
+    'selected': ['example-tool=1.0', 'linux-image-amd64'], 'foreign': [],
+    'inputs': [{'path': 'packages/example-tool_1.0_all.deb', 'sha256': '0' * 64}],
+    'revision': 'b' * 40, 'digest': 'a' * 64}
 REFUSAL = '#!/bin/sh\necho "karyo-builder: Only distribution schema 1 is supported" >&2\nexit 1\n'
 
 
@@ -219,7 +237,7 @@ class DistributionTest(ViewTest):
         return folder / 'seeds', ('export-seeds', recipe, '--secrets', secrets, '--output', folder / 'seeds')
 
     def assert_runs_without_pyyaml(self, path):
-        """Use the program for secrets and package inputs as well as for recipes."""
+        """Use the program for secrets, plans and package inputs as well as for recipes."""
         variables = self.without_pyyaml(path)
         recipe, _ = self.recipe()
         process = self.builder(path, 'validate', recipe, **variables)
@@ -232,7 +250,16 @@ class DistributionTest(ViewTest):
         self.assertEqual((output / 'file-2').read_text(),
                          '{\n  "a": 1.0,\n  "b": 123456789012345678901234567890\n}\n')
         self.assertEqual(json.loads((output / 'binding.json').read_bytes())['files'], ['file-2'])
+        self.assertEqual({item.name for item in output.parent.iterdir()}, {'distro.yaml', 'secrets.yaml', 'seeds'})
         folder, data = output.parent.resolve(), b'synthetic package'
+        process = self.execute(path, sys.executable, '-c', COMPILE, recipe, folder / 'prepared', json.dumps(REQUEST),
+                               **variables)
+        self.assertEqual((process.returncode, process.stdout, process.stderr), (0, '', ''))
+        self.assertEqual(json.loads((folder / 'prepared/image.json').read_bytes())['packages'], REQUEST['selected'])
+        composition = folder / 'prepared/overlay/includes.chroot/etc/karyo-linux/composition'
+        self.assertEqual((composition / 'payload/file-0').read_text(), PRIVATE)
+        self.assertEqual((composition / 'payload/file-1').read_text(),
+                         '{\n  "number": 123456789012345678901234567890\n}\n')
         (folder / 'inputs').mkdir()
         (folder / 'inputs/example_1.0_all.deb').write_bytes(data)
         digest = hashlib.sha256(data).hexdigest()
@@ -274,7 +301,9 @@ class DistributionTest(ViewTest):
         self.assertEqual({name for name in self.files if name.startswith('rust/')}, sources)
         # The folder of these modules has the name of the program that they belong to.
         self.assertLessEqual({f'rust/recipe-model/src/bin/karyo-recipe/{name}'
-                              for name in ('inputs.rs', 'inputs/files.rs', 'secrets.rs')}, self.files)
+                              for name in ('inputs.rs', 'inputs/files.rs', 'plans.rs', 'plans/embedded.rs',
+                                           'plans/folder.rs', 'publish.rs', 'publish/seeds.rs', 'secrets.rs')},
+                             self.files)
         self.assertLessEqual({'pyproject.toml', 'setup.py'}, self.files)
         self.assertFalse({f'src/{program}' for program in PROGRAMS} & self.files)
 

@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Check or export the secret fields that a distribution recipe selects.
+"""Check the secret fields that a distribution recipe selects, without receiving them.
 
 The packaged recipe program reads the private YAML file once. It answers only after
-all selected fields are valid, and never passes on any other field. Requests and
-payloads use an unnamed socket: arguments contain nothing but the path of the file,
-and the environment is empty. As for recipes, there is no fallback.
+all selected fields are valid, and never with a value. Requests use an unnamed socket:
+arguments contain nothing but the path of the file, and the environment is empty. As
+for recipes, there is no fallback. native_publication.py exports the values.
 """
 from contextlib import contextmanager
 import json
@@ -19,8 +19,6 @@ from . import native_recipe
 from .native_recipe import BROKEN
 
 MAX_REQUEST = 4 * 1024 * 1024
-MAX_PAYLOAD = 1024 * 1024
-MAX_CHAIN = 65536
 MAX_ERRORS = 65536
 READY = b'OK\n'
 # The only refusals that may be shown. Unlike recipes, a defect must not be able to
@@ -52,20 +50,10 @@ def request(field, encoding='text', *, chain=False):
 
 def check(path, requests):
     """Raise the reason if the file or any selected field is invalid. Receive no values."""
-    with _exchange('check-secrets', path, requests) as exchange:
+    with _started('check-secrets', path) as (process, stream), selectors.DefaultSelector() as selector:
+        exchange = _Exchange(process, stream, selector)
+        exchange.start(requests)
         exchange.finish()
-
-
-@contextmanager
-def export(path, files):
-    """Yield an iterator over the name and payload of each (name, request) pair.
-
-    All fields are valid once the context is entered. The iterator holds one payload
-    at a time and ends normally only if the program has succeeded, so the files are
-    complete only after it is exhausted. Leaving the context stops the program.
-    """
-    with _exchange('export-secrets', path, [item for _, item in files]) as exchange:
-        yield exchange.payloads(files)
 
 
 class _Exchange:
@@ -91,16 +79,6 @@ class _Exchange:
             if self.receive(len(READY)) != READY:
                 raise OSError
 
-    def payloads(self, files):
-        for name, item in files:
-            with self.guarded():
-                size = int.from_bytes(self.receive(4), 'big')
-                if size > (MAX_CHAIN if item['chain'] else MAX_PAYLOAD):
-                    raise OSError
-                data = self.receive(size)
-            yield name, data
-        self.finish()
-
     def finish(self):
         """Require the end of the stream and the success of the program."""
         with self.guarded():
@@ -112,10 +90,7 @@ class _Exchange:
 
     @contextmanager
     def guarded(self):
-        """Give one step its time limit and replace its failure by a safe reason.
-
-        The limit covers only the wait for the program, not that for the disk.
-        """
+        """Give one step its time limit and replace its failure by a safe reason."""
         self.deadline = time.monotonic() + native_recipe.TIMEOUT
         try:
             yield
@@ -172,14 +147,6 @@ class _Exchange:
             if not chunk:
                 self.selector.unregister(self.process.stderr)
         return ready
-
-
-@contextmanager
-def _exchange(operation, path, requests):
-    with _started(operation, path) as (process, stream), selectors.DefaultSelector() as selector:
-        exchange = _Exchange(process, stream, selector)
-        exchange.start(requests)
-        yield exchange
 
 
 @contextmanager

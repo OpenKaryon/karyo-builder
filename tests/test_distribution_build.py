@@ -13,7 +13,7 @@ from types import SimpleNamespace
 import unittest
 from unittest import mock
 
-from karyo_builder import distribution_build, distribution_prepare
+from karyo_builder import distribution_build, distribution_prepare, native_publication
 from karyo_builder.cli import main
 from karyo_builder.distribution_build import build_distribution
 from karyo_builder.distribution_inputs import encoded, sha256_bytes, write
@@ -21,6 +21,7 @@ from karyo_builder.distribution_prepare import copy_inputs, export_seeds, prepar
 from karyo_builder.distribution_recipe import validate_distribution
 from karyo_builder.image import native_environment
 from karyo_builder.image_packages import package_plan, reconcile
+from karyo_builder.native_publication import export_tree
 from karyo_builder.repository_recipe import capture_recipe
 from test_distribution_recipe import configuration
 
@@ -98,6 +99,27 @@ class DistributionBuildTest(unittest.TestCase):
             # Results may still be placed in the workspace, beside the prepared sources.
             with self.assertRaisesRegex(RuntimeError, 'capture stage'):
                 build(mock.Mock(side_effect=RuntimeError('capture stage')), dict(output=root / 'job/results'))
+
+    def test_an_occupied_workspace_is_neither_followed_nor_replaced(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            recipe, existing = root / 'distribution.yaml', root / 'existing'
+            recipe.write_bytes(encoded(dict(configuration(), output={'signing_key': 'A' * 40})))
+            existing.mkdir()
+            (root / 'link').symlink_to(existing)
+            (root / 'dangling').symlink_to(root / 'absent')
+            before = set(root.iterdir())
+            for workspace, error in ((existing, FileExistsError), (root / 'link', FileExistsError),
+                                     (root / 'dangling', FileExistsError), (root / '..', ValueError)):
+                fetch = mock.Mock()
+                with self.subTest(workspace=workspace.name), self.assertRaises(error):
+                    build_distribution(SimpleNamespace(
+                        configuration=recipe, workspace=workspace, cache=None, base_checkout=None, secrets=None,
+                        gnupg_home=root / 'external-keys', work_root=root / 'native', output=root / 'results'),
+                        fetch=fetch, native=lambda: None)
+                fetch.assert_not_called()
+                self.assertEqual(set(root.iterdir()), before)
+                self.assertEqual(list(existing.iterdir()), [])
 
 
 class PublicOutputTest(unittest.TestCase):
@@ -308,6 +330,7 @@ class PackageSourcesTest(unittest.TestCase):
 
     def test_retained_capture_with_a_disabled_architecture_creates_no_destination(self):
         # Captures retained from before the fetch check can still contain this selection.
+        self.add('local-packages/karyo-linux-composition_0.1.0-4_all.deb', b'synthetic runtime')
         with self.assertRaisesRegex(ValueError, 'explicitly enabled'):
             self.prepare([], 'example-tool:i386')
         self.assertEqual([path.name for path in self.root.iterdir()], ['inputs'])
@@ -394,29 +417,41 @@ class SeedExportTest(unittest.TestCase):
                 values = copy.deepcopy(self.values)
                 damage(values)
                 self.save(values)
-                with (mock.patch.object(distribution_prepare.tempfile, 'mkdtemp') as staging,
+                stages = []
+
+                def staged(configuration, secrets, stage):
+                    try:
+                        return export_tree(configuration, secrets, stage)
+                    finally:
+                        stages.append(list(stage.iterdir()))
+
+                with (mock.patch.object(distribution_prepare, 'export_tree', staged),
                       self.assertRaises(ValueError)):
                     self.export()
-                staging.assert_not_called()
+                # All fields are checked before the first file is written.
+                self.assertEqual(stages, [[]])
                 self.assert_clean()
         self.save(self.values)
         self.assert_exported()
 
     def test_write_failure_removes_staged_data_and_allows_retry(self):
-        def fail_last(path, data):
-            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
-            self.assertFalse(self.output.exists())
-            if path.name == 'binding.json':
-                raise OSError('synthetic full disk')
-            write(path, data)
-        with (mock.patch.object(distribution_prepare, 'write', side_effect=fail_last),
-              self.assertRaisesRegex(OSError, 'synthetic full disk')):
+        def fail_last(configuration, secrets, stage):
+            self.assertEqual(stage.stat().st_mode & 0o777, 0o700)
+            self.assertEqual(stage.parent, self.output.parent.resolve())
+            # The program must not replace this name, so it fails after the payloads.
+            (stage / 'binding.json').mkdir()
+            try:
+                return export_tree(configuration, secrets, stage)
+            finally:
+                self.assertFalse(self.output.exists())
+        with (mock.patch.object(distribution_prepare, 'export_tree', fail_last),
+              self.assertRaises((OSError, ValueError, RuntimeError))):
             self.export()
         self.assert_clean()
         self.assert_exported()
 
     def test_publication_failure_leaves_nothing_and_allows_retry(self):
-        with (mock.patch.object(distribution_prepare, '_rename_new', side_effect=OSError('synthetic rename failure')),
+        with (mock.patch.object(native_publication, 'publish_tree', side_effect=OSError('synthetic rename failure')),
               self.assertRaisesRegex(OSError, 'synthetic rename failure')):
             self.export()
         self.assert_clean()
@@ -441,11 +476,11 @@ class SeedExportTest(unittest.TestCase):
         self.assertEqual([path.name for path in self.output.iterdir()], ['keep'])
 
     def test_output_created_during_staging_is_preserved(self):
-        def compete(path, data):
-            write(path, data)
-            if path.name == 'binding.json':
-                self.output.mkdir()
-        with (mock.patch.object(distribution_prepare, 'write', side_effect=compete),
+        def compete(configuration, secrets, stage):
+            count = export_tree(configuration, secrets, stage)
+            self.output.mkdir()
+            return count
+        with (mock.patch.object(distribution_prepare, 'export_tree', compete),
               self.assertRaises(FileExistsError)):
             self.export()
         self.assertEqual(list(self.output.iterdir()), [])

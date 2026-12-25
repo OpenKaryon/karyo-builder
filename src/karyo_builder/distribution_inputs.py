@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Freeze the source and package inputs named by one distribution YAML."""
 import base64
+import errno
 import hashlib
 import json
 import os
@@ -35,6 +36,14 @@ def outside_git(path):
     if any((parent / '.git').exists() for parent in (path, *path.parents)):
         raise ValueError('Generated distribution inputs must remain outside Git')
     return path
+
+
+def new_directory(destination, refusal):
+    """Resolve only the parent, because even a dangling link occupies the final name."""
+    target = Path(destination)
+    if not target.name or target.name == '..':
+        raise ValueError(refusal)
+    return outside_git(target.parent) / target.name
 
 
 def run(argv):
@@ -149,10 +158,15 @@ def local_directory(configuration, value):
 
 def capture_root(configuration, value, destination):
     """Check local inputs and placement before any network or destination change."""
-    root = outside_git(destination)
+    root = new_directory(destination, 'Select a new distribution output directory')
+    # A link with this name is refused in any case, but its target can give a better reason.
+    target = outside_git(root)
+    packages = local_directory(configuration, value).resolve()
     # Otherwise the capture would find its own output among the package inputs.
-    if root.is_relative_to(local_directory(configuration, value).resolve()):
+    if root.is_relative_to(packages) or target.is_relative_to(packages):
         raise ValueError('Generated distribution inputs must remain outside the local package directory')
+    if os.path.lexists(root):
+        raise FileExistsError(errno.EEXIST, 'Distribution output already exists')
     return root
 
 

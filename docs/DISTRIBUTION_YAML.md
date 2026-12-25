@@ -35,6 +35,9 @@ once, retains a shallow source repository and exact export, captures local Debia
 packages/source closures and authenticates declared repository packages. Optional
 `--base-checkout` explicitly selects local development sources and is recorded.
 The completed `capture.json` digest selects the input cohort for preparation.
+The output of `fetch` and the workspace of `build` must be new names. An existing file,
+directory or link, even a dangling one, is refused before anything is captured. Links
+in the parent path are resolved.
 
 `karyo-builder prepare distro.yaml --inputs /srv/work/inputs
 --inputs-sha256 <digest> --secrets /srv/private/secrets.yaml --output /srv/work/prepared`
@@ -42,6 +45,12 @@ creates the internal image/repository recipes and root-private composition overl
 The optional secrets argument only checks the file and the references under `files`,
 before anything is created. It does not check VPN launch inventories. Omit it on
 build hosts.
+Preparation takes place in a private `.karyo-prepare-*` directory beside the output,
+which gets its final name only when it is complete. An existing name is never replaced,
+and a link with this name, even a dangling one, is not followed. The parent directory must
+be under the operator's control: no other user may rename or replace entries in it.
+A failure or an interrupt from the keyboard removes the private directory. After a power
+loss, remove such a leftover yourself. The parent must support `renameat2` as below.
 The overlay contains literal text and JSON, so never use literal values for
 credentials. Confidential file references become numbered external slots with
 no secret values or hashes on the medium. Public recipes reject these slots.
@@ -153,12 +162,13 @@ before it answers:
   sorted keys, exact integers and an indent of two spaces.
 - Each payload has at most 1 MiB, and each launch inventory at most 64 KiB.
 
-Builder sends the selected field names, and the program returns the payloads, through
-an unnamed socket as above. For `prepare`, it returns only that all fields are valid.
-Arguments contain only the path of the file. Fields that the recipe does not select
-never reach Builder. Builder writes one payload at a time to the private staging
-directory, and adds `binding.json` and publishes the directory only after the program
-has succeeded. It waits at most two minutes for each answer.
+For `prepare`, Builder sends the selected field names through an unnamed socket as above,
+and the program returns only that all fields are valid. For `export-seeds`, the program
+reads the recipe itself, writes one payload at a time and then `binding.json` to the
+private staging directory, and returns only the number of files. Secret values therefore
+never reach the Python process. Arguments contain only paths. Builder has the program
+publish the directory only after the export has succeeded. It waits at most two minutes
+for each of these steps.
 
 Builder shows a refusal only if it is one of its known fixed messages, which name
 neither the field nor a value. Any other failure of the program is reported as
