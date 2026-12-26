@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -18,6 +19,7 @@ from .image_inputs import resolved_inputs, verify_media_access
 from .image_packages import package_plan, reconcile
 from .image_size import image_size_report
 from .native_temporary import directory as temporary_directory
+from .native_inputs import exchange
 from .repository import file_inventory
 from .private_overlay import capture_private_overlay, merge_private_overlay, protect_private_artifacts
 
@@ -52,21 +54,15 @@ def native_environment():
 
 def capture_repository(source, expected, destination):
     source = Path(source).resolve(strict=True)
-    if sha256(source / 'manifest.json') != expected:
+    # Preserve FileNotFoundError for interrupted signing jobs without a receipt.
+    # The helper independently opens and hashes the bytes it parses.
+    if not stat.S_ISREG((source / 'manifest.json').lstat().st_mode):
         raise ValueError('Signed repository manifest SHA256 does not match the selected input')
-    raw = (source / 'manifest.json').read_bytes()
-    value = json.loads(raw)
-    if (value.get('kind'), value.get('status'), value.get('signatures')) != (
-            'signed-apt-repository', 'success', 'verified'):
-        raise ValueError('Image input must be a signed Builder repository snapshot')
-    if value['configuration']['codename'] != 'trixie' or value['configuration']['architecture'] != 'amd64':
-        raise ValueError('The signed archive must target trixie amd64')
-    inventory = sorted(value['files'], key=lambda row: row['file'])
-    if file_inventory(source / 'repository') != inventory:
-        raise ValueError('Repository payload changed after signing')
-    shutil.copytree(source / 'repository', destination)
-    if file_inventory(destination) != inventory:
+    destination = Path(destination).absolute()
+    if destination.resolve().is_relative_to(source):
         raise ValueError('Repository changed during image capture')
+    raw = exchange('snapshot', source, destination, request=expected)
+    value = json.loads(raw)
     key = destination / 'archive-keyring.gpg'
     release = destination / 'dists/trixie/Release'
     for arguments in ([str(release.with_name('InRelease'))],

@@ -6,11 +6,14 @@
 //! karyo-recipe inputs inventory ROOT             no request
 //! karyo-recipe inputs manifest ROOT              request: the expected SHA256
 //! karyo-recipe inputs copy SOURCE TARGET         request: a list of {file, sha256}
+//! karyo-recipe inputs snapshot SOURCE TARGET     request: signed manifest SHA256
+//! karyo-recipe inputs previous SOURCE            request: publication manifest SHA256
+//! karyo-recipe inputs retain SOURCE SITE         request: publication manifest SHA256
 //! ```
 //!
 //! Requests and answers pass through the socket pair at standard output. Each is a
 //! length as four bytes in big-endian order and as many bytes of data: JSON, except for
-//! the answer of `manifest`, which has the exact bytes of the file. An answer is sent
+//! `manifest`, `snapshot` and `previous`, which return the exact bytes of a file. An answer is sent
 //! only after the whole operation has succeeded.
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
@@ -28,6 +31,9 @@ use super::{Failure, ARGUMENTS};
 
 #[path = "inputs/files.rs"]
 pub(super) mod files;
+
+#[path = "inputs/archive.rs"]
+mod archive;
 
 use files::{transfer, Bounds, Directory, Fault, Identity};
 
@@ -60,9 +66,21 @@ const MANIFEST_LIMIT: &str = "Distribution input manifest exceeds its limit";
 const PACKAGE_PATH: &str = "Package input requires a canonical relative path";
 const PACKAGE_NAME: &str = "Repository inputs require distinct basenames";
 const PACKAGE_CHANGED: &str = "Package input changed during preparation";
+const SIGNED: &str = "Signed repository manifest SHA256 does not match the selected input";
+const UNSIGNED: &str = "Image input must be a signed Builder repository snapshot";
+const TARGET: &str = "The signed archive must target trixie amd64";
+const CHANGED: &str = "Repository payload changed after signing";
+const COPY: &str = "Repository changed during image capture";
+const PREVIOUS: &str = "Previous publication manifest does not match the selected input";
+const NOT_SITE: &str = "Previous input must be a prepared APT publication";
+const MODIFIED: &str = "Previous publication changed after preparation";
+const CONFLICT: &str = "A retained package path has conflicting contents";
+const RETENTION: &str = "Previous publication changed during retention";
+const FUTURE: &str = "Previous release metadata has a future modification time";
 
 /// One file as Builder records it. The order of the fields is part of the answer.
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
 struct Record {
     file: String,
     sha256: String,
@@ -102,6 +120,17 @@ pub(super) fn run(args: &[OsString], mut stream: UnixStream) -> Result<(), Failu
             let selected: Vec<Selected> = receive(&mut stream)?;
             encode(&copy(Path::new(source), Path::new(target), &selected)?)?
         }
+        [operation, source, target] if operation == "snapshot" => {
+            archive::snapshot(Path::new(source), Path::new(target), receive(&mut stream)?)?
+        }
+        [operation, source] if operation == "previous" => {
+            archive::previous(Path::new(source), receive(&mut stream)?)?
+        }
+        [operation, source, site] if operation == "retain" => encode(&archive::retain(
+            Path::new(source),
+            Path::new(site),
+            receive(&mut stream)?,
+        )?)?,
         _ => return Err(Failure::new(ARGUMENTS)),
     };
     send(&mut stream, &answer)

@@ -85,11 +85,25 @@ captured inputs of `fetch` and `prepare`:
 | `inventory ROOT` | none | list the captured files |
 | `manifest ROOT` | the expected SHA256 digest as a string | return the manifest |
 | `copy SOURCE TARGET` | list of objects with `file` and `sha256` | create `TARGET` and copy the package files into it |
+| `snapshot SOURCE TARGET` | signed manifest SHA256 | copy and verify the archive, then return the exact signed snapshot manifest |
+| `previous SOURCE` | previous publication manifest SHA256 | return the verified Release for the date check |
+| `retain SOURCE SITE` | same publication manifest SHA256 | check the previous tree and return the records of newly retained files |
 
-Requests and answers are JSON after their length, four bytes in big-endian order. Only the
-answer of `manifest` contains the raw bytes of the file instead of JSON. The limits are
+Requests and answers are JSON after their length, four bytes in big-endian order.
+`manifest`, `snapshot` and `previous` return the raw bytes of the selected file. The limits are
 64 MiB for a message, 262,144 files, a directory depth of 128, and 8 GiB for each loose
 input file. `karyo_builder/native_inputs.py` is the other side.
+
+The archive operations hash the source bytes as they copy them and independently
+read back the destination. They walk open directories and match each entry against
+the selected manifest. They refuse links, special files, duplicate records and
+unlisted files. Image capture still checks both signatures with gpgv.
+
+Publication checks the previous Release date before retaining any payload. A
+changed Release, InRelease or Release.gpg needs a later HTTP modification date
+than its predecessor. Two builds in the same second can wait for the next second.
+Serving a site from a different host also requires that host to invalidate its
+cached metadata on deployment.
 
 ### Prepared builds and seeds
 

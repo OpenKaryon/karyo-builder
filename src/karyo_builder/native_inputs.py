@@ -42,6 +42,17 @@ REFUSALS = frozenset((
     'Package input requires a canonical relative path',
     'Repository inputs require distinct basenames',
     'Package input changed during preparation',
+    'Signed repository manifest SHA256 does not match the selected input',
+    'Image input must be a signed Builder repository snapshot',
+    'The signed archive must target trixie amd64',
+    'Repository payload changed after signing',
+    'Repository changed during image capture',
+    'Previous publication manifest does not match the selected input',
+    'Previous input must be a prepared APT publication',
+    'Previous publication changed after preparation',
+    'A retained package path has conflicting contents',
+    'Previous publication changed during retention',
+    'Previous release metadata has a future modification time',
 ))
 
 

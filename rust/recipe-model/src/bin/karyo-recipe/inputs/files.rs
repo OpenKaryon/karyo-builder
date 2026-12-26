@@ -5,10 +5,12 @@ use std::fs::{File, Metadata};
 use std::io::{self, BufReader, Read, Seek, Write};
 use std::os::fd::OwnedFd;
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::MetadataExt;
+use std::os::unix::fs::{MetadataExt, PermissionsExt};
 use std::path::{Component, Path};
 
-use rustix::fs::{chmodat, open, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags};
+use rustix::fs::{
+    chmodat, mkdirat, open, openat, statat, unlinkat, AtFlags, Dir, FileType, Mode, OFlags,
+};
 use sha2::{Digest, Sha256};
 
 const BLOCK: usize = 256 * 1024;
@@ -104,6 +106,23 @@ impl Directory {
         Ok(Self(openat(&self.0, name, Self::flags(), Mode::empty())?))
     }
 
+    /// Create a single child below this descriptor. Never follow a competing link.
+    pub(super) fn create_child(&self, name: &OsStr) -> io::Result<Self> {
+        mkdirat(&self.0, name, Mode::from_raw_mode(0o700))?;
+        self.enter(name)
+    }
+
+    /// An archive copy must not grant access that was absent on the source.
+    pub(super) fn archive_mode(&self, source: &Self) -> io::Result<()> {
+        let mode = statat(&source.0, ".", AtFlags::empty())?.st_mode & 0o755;
+        Ok(chmodat(
+            &self.0,
+            ".",
+            Mode::from_raw_mode(mode),
+            AtFlags::empty(),
+        )?)
+    }
+
     /// Lets every user list and enter this directory itself, whatever the umask.
     pub(crate) fn open_to_everyone(&self) -> io::Result<()> {
         let mode = Mode::from_raw_mode(0o755);
@@ -169,13 +188,44 @@ impl Directory {
         bounds: &Bounds,
         expected: &str,
     ) -> Result<Identity, Fault> {
+        self.store_file(name, file, bounds, expected, None)
+    }
+
+    /// Carry over ordinary archive permissions after checking the bytes written.
+    pub(super) fn store_archive(
+        &self,
+        name: &OsStr,
+        file: &File,
+        bounds: &Bounds,
+        expected: &str,
+    ) -> Result<Identity, Fault> {
+        let mode = std::fs::Permissions::from_mode(file.metadata()?.mode() & 0o644);
+        self.store_file(name, file, bounds, expected, Some(mode))
+    }
+
+    fn store_file(
+        &self,
+        name: &OsStr,
+        file: &File,
+        bounds: &Bounds,
+        expected: &str,
+        permissions: Option<std::fs::Permissions>,
+    ) -> Result<Identity, Fault> {
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
         // As for any new file, the umask decides about the permissions.
-        let output = openat(&self.0, name, flags, Mode::from_raw_mode(0o666));
+        let mode = if permissions.is_some() { 0o600 } else { 0o666 };
+        let output = openat(&self.0, name, flags, Mode::from_raw_mode(mode));
         let output = File::from(output.map_err(io::Error::from)?);
-        let result = match transfer(file, output, bounds) {
+        let result = match transfer(file, &output, bounds) {
             Ok(copied) if copied.sha256 != expected => Err(Fault::Mismatch),
+            Ok(copied) => match permissions {
+                Some(mode) => output
+                    .set_permissions(mode)
+                    .map(|()| copied)
+                    .map_err(Fault::from),
+                None => Ok(copied),
+            },
             result => result,
         };
         if result.is_err() {

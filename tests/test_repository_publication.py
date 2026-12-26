@@ -301,7 +301,8 @@ class PublicationSequenceTest(unittest.TestCase):
         old, new = (self.snapshot(name, hours=hours) for name, hours in (('old', 24*30), ('new', 1)))
         previous = self.root/'expired';(previous/'site').mkdir(parents=True)
         (old/'repository').rename(previous/'site/apt')
-        check_release_order(previous, new/'repository/dists/trixie/Release')
+        check_release_order((previous/'site/apt/dists/trixie/Release').read_bytes(),
+                            new/'repository/dists/trixie/Release')
 
     def test_unverified_or_undated_previous_is_rejected(self):
         previous = self.prepare(self.snapshot('first', hours=2))

@@ -16,6 +16,7 @@ import uuid
 from . import __version__
 from .cli import command, discard_success, sha256
 from .image import capture_repository
+from .native_inputs import decode, exchange
 from .repository import file_inventory
 
 
@@ -79,7 +80,6 @@ def add_hash_indexes(repository, release):
             if compressed.is_file() and not compressed.is_symlink():
                 with gzip.open(compressed, 'rb') as stream:
                     data = stream.read(int(size)+1)
-                import hashlib
                 if len(data) != int(size) or hashlib.sha256(data).hexdigest() != digest:
                     raise ValueError('Compressed index does not reproduce its signed plain content')
                 original.write_bytes(data)
@@ -109,40 +109,15 @@ def check_consumer_indexes(fields, component, architectures):
 
 
 def retain_previous(previous, expected, site):
-    manifest = (previous / 'manifest.json').read_bytes()
-    if hashlib.sha256(manifest).hexdigest() != expected:
-        raise ValueError('Previous publication manifest does not match the selected input')
-    value = json.loads(manifest)
-    if (value.get('kind'), value.get('status')) != ('apt-publication', 'prepared'):
-        raise ValueError('Previous input must be a prepared APT publication')
-    if file_inventory(previous / 'site') != value['files']:
-        raise ValueError('Previous publication changed after preparation')
-    check_release_order(previous, site / 'apt/dists/trixie/Release')
-    retained = []
-    for row in value['files']:
-        name = row['file']
-        # Keep old package/source files and hashed indexes for consumers whose
-        # signed index predates this deployment. Never retain an old Release
-        # over the new channel metadata or copy unrelated site content.
-        if not (name.startswith('apt/pool/') or '/by-hash/SHA256/' in name):
-            continue
-        target = site / name
-        if target.exists():
-            if sha256(target) != row['sha256']:
-                raise ValueError('A retained package path has conflicting contents')
-        else:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(previous / 'site' / name, target)
-            if sha256(target) != row['sha256']:
-                raise ValueError('Previous publication changed during retention')
-            retained.append(name)
-    return retained
+    old = exchange('previous', previous, request=expected)
+    check_release_order(old, site / 'apt/dists/trixie/Release')
+    return [row['file'] for row in decode(exchange('retain', previous, site, request=expected))]
 
 
-def check_release_order(previous, release):
-    """Compare with a verified previous site, which may itself have expired."""
+def check_release_order(previous_release, release):
+    """Compare with the verified bytes of a previous Release, which may have expired."""
+    old = Parser().parsestr(previous_release.decode('utf-8'))
     try:
-        old = Parser().parsestr((previous / 'site/apt/dists/trixie/Release').read_text(encoding='utf-8'))
         new = Parser().parsestr(release.read_text(encoding='utf-8'))
     except FileNotFoundError:
         raise ValueError('Release order needs a valid Date in both publications') from None
